@@ -34,9 +34,17 @@ test('F010: berechnete Spalten – im selben Typ mit Ausdruck, sonst als normale
   const w: string[] = [];
   assert.equal(columnSql('mssql', 'mssql', col('int', { generated: '([a]+[b])', stored: true }), 'int', w, 't'), '[c] AS ([a]+[b]) PERSISTED');
   assert.equal(columnSql('postgres', 'postgres', col('integer', { generated: '(a * b)', nullable: false }), 'integer', w, 't'), 'c integer GENERATED ALWAYS AS (a * b) STORED NOT NULL');
-  assert.equal(columnSql('mysql', 'mysql', col('int', { generated: '`a` * `b`' }), 'int', w, 't'), '`c` int GENERATED ALWAYS AS (`a` * `b`) VIRTUAL NULL');
+  // MySQL/MariaDB: kein NULL hinter VIRTUAL/STORED (MariaDB: Fehler 1064), auch kein Standardwert
+  assert.equal(columnSql('mysql', 'mysql', col('int', { generated: '`a` * `b`' }), 'int', w, 't'), '`c` int GENERATED ALWAYS AS (`a` * `b`) VIRTUAL');
+  assert.equal(
+    columnSql('mysql', 'mysql', col('varchar(50)', { generated: "ifnull(`category`,'')", stored: true, defaultValue: 'NULL' }), 'varchar(50)', w, 't'),
+    "`c` varchar(50) GENERATED ALWAYS AS (ifnull(`category`,'')) STORED",
+  );
   assert.equal(columnSql('mssql', 'mssql', col('timestamp', { rowversion: true, nullable: false }), 'timestamp', w, 't'), '[c] rowversion NOT NULL');
   assert.equal(w.length, 0);
+  // NOT NULL gibt es nur in MySQL: bleibt, mit Hinweis
+  assert.equal(columnSql('mysql', 'mysql', col('int', { generated: '`a` * `b`', stored: true, nullable: false }), 'int', w, 't'), '`c` int GENERATED ALWAYS AS (`a` * `b`) STORED NOT NULL');
+  assert.match(w.pop()!, /NOT NULL.*MariaDB/);
   assert.equal(columnSql('postgres', 'mysql', col('integer', { generated: '(a * b)' }), 'int', w, 't'), '`c` int NULL');
   assert.match(w[0], /berechnet/);
 });

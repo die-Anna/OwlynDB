@@ -450,7 +450,10 @@ export function columnSql(src: Dialect, dst: Dialect, c: ColumnInfo, type: strin
     // berechnete Spalte: Ausdruck im Wortlaut der Quelle
     if (dst === 'mssql') return `${q(c.name)} AS ${c.generated}${c.stored ? ' PERSISTED' : ''}`;
     if (dst === 'postgres') return `${line} GENERATED ALWAYS AS ${wrapped(c.generated)} STORED${c.nullable ? '' : ' NOT NULL'}`;
-    return `${line} GENERATED ALWAYS AS ${wrapped(c.generated)} ${c.stored ? 'STORED' : 'VIRTUAL'}${c.nullable ? ' NULL' : ' NOT NULL'}`;
+    // MySQL/MariaDB: hinter STORED/VIRTUAL kein NULL und kein DEFAULT – MariaDB lehnt dort schon „NULL“ ab (Fehler 1064),
+    // und NULL ist ohnehin die Vorgabe. NOT NULL kennt nur MySQL (eine MariaDB-Quelle meldet berechnete Spalten nie so).
+    if (!c.nullable) warnings.push(`${table}.${c.name}: berechnete Spalte mit NOT NULL – das nimmt MySQL an, MariaDB nicht.`);
+    return `${line} GENERATED ALWAYS AS ${wrapped(c.generated)} ${c.stored ? 'STORED' : 'VIRTUAL'}${c.nullable ? '' : ' NOT NULL'}`;
   }
   if (!same && c.generated !== undefined) warnings.push(`${table}.${c.name} ist in der Quelle berechnet (${c.generated}) – als normale Spalte mit den gelesenen Werten übernommen.`);
   if (same && c.rowversion) return `${q(c.name)} rowversion${c.nullable ? ' NULL' : ' NOT NULL'}`;

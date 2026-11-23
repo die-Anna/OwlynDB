@@ -514,7 +514,7 @@ npm run test:tls                                                  # startet für
 npm run test:haproxy                                              # echter HAProxy (dev/tls/haproxy.cfg), auch mit 3-s-Leerlauf-Timeout
 npm run test:edit                                                 # Bearbeiten: Anweisungen, Transaktion, Konflikte (alle drei Datenbanken)
 npm run test:routines                                             # Prozeduren, Funktionen, Trigger: Liste, Text, Ändern, Dump
-npm run test:mysql                                                # MySQL/MariaDB: Geometrie und JSON roh, Suche mit ?, Sequenzen, NO_BACKSLASH_ESCAPES, Export-Abbruch
+npm run test:mysql                                                # MySQL/MariaDB: Geometrie und JSON roh, Suche mit ?, Sequenzen, NO_BACKSLASH_ESCAPES, Export-Abbruch, berechnete Spalten im Dump
 npm run test:mssql                                                # SQL Server: Genauigkeit (decimal, datetime2, datetimeoffset, real), Systemversionierung, Views, Trigger, Plan, Export-Abbruch
 npm run test:search                                               # Objektsuche (alle drei Datenbanken)
 npm run test:compare                                              # Schema-Vergleich: Unterschiede, Skript ausführen, danach gleich

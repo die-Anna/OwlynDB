@@ -1,8 +1,8 @@
 /* MySQL- und MariaDB-Treiber gegen die Test-Container: Geometrie und JSON roh, Suche mit ? in der WHERE-Bedingung,
-   Sequenzen (MariaDB) keine Tabellen, Parameter trotz NO_BACKSLASH_ESCAPES, Export bricht bei Schreibfehler ab.
+   berechnete Spalten im Dump, Sequenzen (MariaDB) keine Tabellen, Parameter trotz NO_BACKSLASH_ESCAPES, Export bricht bei Schreibfehler ab.
    Vorher: npm run testdb:up. Aufruf: npm run test:mysql */
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ConnectionInput, JobStatus } from '../../shared/api-types';
@@ -110,6 +110,41 @@ async function main() {
         assert.equal(await scalar(id, y, `SELECT CAST(j AS CHAR) FROM g WHERE id = ${k}`), await scalar(id, db, `SELECT CAST(j AS CHAR) FROM g WHERE id = ${k}`), `JSON Zeile ${k}`);
       }
       assert.equal(Number(await scalar(id, y, "SELECT COUNT(*) FROM g WHERE CAST(j AS CHAR) = 'null'")), 1, 'JSON-null bleibt JSON-null (kein SQL-NULL)');
+    });
+
+    await step('berechnete Spalten (STORED und VIRTUAL): im Dump ohne NULL/DEFAULT dahinter, in leere Datenbank einspielbar', async () => {
+      await run(id, db, [
+        // wie gemeldet: MariaDB 11.8 lehnte „… STORED NULL“ mit Fehler 1064 ab
+        "CREATE TABLE ber (id int PRIMARY KEY, category varchar(50) NULL, n int NOT NULL DEFAULT 0, category_key varchar(50) GENERATED ALWAYS AS (ifnull(category,'')) STORED, " +
+          // Hochkomma, Klammer und Umlaut im Literal: MySQL 8 liefert solche Ausdrücke im Katalog nicht im Wortlaut
+          "doppelt int GENERATED ALWAYS AS (n * 2) VIRTUAL, hinweis varchar(80) GENERATED ALWAYS AS (concat(ifnull(category,'–'), ' (it''s ä)')) VIRTUAL, " +
+          'UNIQUE KEY uq_ber (category_key, id))',
+        "INSERT INTO ber (id, category, n) VALUES (1, 'a', 2), (2, NULL, 5)",
+      ]);
+      const file = path.join(dir, `${db}_ber.sql`);
+      nextFile = file;
+      const dumpId = await m.startDump({ connectionId: id, database: db, tables: [{ schema: '', name: 'ber' }], views: [], structure: true, data: true, dropFirst: true, targetDialect: 'mysql', rowsPerInsert: 100, baseName: 'x' });
+      const s = await waitJob(dumpId!);
+      assert.equal(s.state, 'done', s.error);
+      const lines = readFileSync(file, 'utf8').split('\n').filter((l) => /GENERATED ALWAYS AS/.test(l));
+      assert.equal(lines.length, 3, lines.join('\n'));
+      assert.match(lines[0], /^\s*`category_key` varchar\(50\) GENERATED ALWAYS AS \(.+\) STORED,?$/);
+      assert.match(lines[1], /^\s*`doppelt` int(\(11\))? GENERATED ALWAYS AS \(.+\) VIRTUAL,?$/);
+      assert.match(lines[2], /^\s*`hinweis` varchar\(80\) GENERATED ALWAYS AS \(.+\) VIRTUAL,?$/);
+      const y = `${server}_ber`;
+      await run(id, undefined, [`DROP DATABASE IF EXISTS \`${y}\``]);
+      const imp = await waitJob(await m.startImport({ connectionId: id, database: y, createDatabase: true, file, stopOnError: true, transaction: false, skipUse: true }));
+      assert.equal(imp.state, 'done', imp.error);
+      const info = await m.describeTable({ connectionId: id, database: y, schema: '', name: 'ber', kind: 'table' });
+      const gen = (name: string) => info.columns.find((c) => c.name === name);
+      assert.ok(gen('category_key')?.generated !== undefined && gen('category_key')?.stored === true, 'category_key: STORED');
+      assert.ok(gen('doppelt')?.generated !== undefined && gen('doppelt')?.stored === false, 'doppelt: VIRTUAL');
+      // die Spalten rechnen im Ziel selbst (im Dump stehen ihre Werte nicht)
+      assert.equal(await scalar(id, y, 'SELECT category_key FROM ber WHERE id = 2'), '');
+      assert.equal(await scalar(id, y, 'SELECT category_key FROM ber WHERE id = 1'), 'a');
+      assert.equal(Number(await scalar(id, y, 'SELECT doppelt FROM ber WHERE id = 2')), 10);
+      assert.equal(await scalar(id, y, 'SELECT hinweis FROM ber WHERE id = 2'), "– (it's ä)");
+      assert.ok(info.indexes.some((i) => i.name === 'uq_ber' && i.unique), 'eindeutiger Index über die berechnete Spalte');
     });
 
     if (server === 'mariadb') {

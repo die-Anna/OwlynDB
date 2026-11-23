@@ -1,9 +1,10 @@
 /* SQL-Server-Treiber gegen den Test-Container: Genauigkeit (decimal, datetime2, datetimeoffset, real), Systemversionierung
    (History-Tabelle, versteckte Periodenspalten), Schemas nur mit Routinen, indizierte und verschlüsselte Views, Trigger-Zähler
-   beim Speichern, Aliastypen in der Suche, FOR JSON-Hinweis, Plan für CREATE PROCEDURE, Export-Abbruch.
+   beim Speichern, Aliastypen in der Suche, FOR JSON-Hinweis, Plan für CREATE PROCEDURE, Export-Abbruch, Dump eines Schemas
+   ungleich dbo (Views, Routinen, Trigger ohne Schema im Text) für einen Benutzer mit Standardschema dbo.
    Vorher: npm run testdb:up. Aufruf: npm run test:mssql */
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ConnectionInput, JobStatus } from '../../shared/api-types';
@@ -53,6 +54,104 @@ async function run(connectionId: string, db: string | undefined, sqls: string[])
   }
 }
 const scalar = async (id: string, db: string, sql: string) => (await run(id, db, [sql]))[0].rows[0]?.[0];
+
+/**
+ * Dump eines Schemas ungleich dbo, dessen Views, Routinen und Trigger ohne Schema im Text gespeichert sind (angelegt von einem
+ * Benutzer mit diesem Standardschema), eingespielt von einem Benutzer mit Standardschema dbo: alles landet im Schema der Quelle.
+ */
+async function schemaDump(sa: string) {
+  console.log('\nSchema ungleich dbo: Views, Routinen und Trigger ohne Schema im Text');
+  const x = 'mssql_werk';
+  const y = 'mssql_werk_y';
+  const login = 'dbv_werk';
+  const dropDb = (name: string) => `IF DB_ID('${name}') IS NOT NULL BEGIN ALTER DATABASE [${name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${name}]; END`;
+  const dropLogin = `IF SUSER_ID('${login}') IS NOT NULL DROP LOGIN [${login}]`;
+  /** Objekte je Schema im Ziel: „schema.name“ */
+  const names = async (db: string, where: string) =>
+    (await run(sa, db, [`SELECT s.name + '.' + o.name FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id WHERE o.is_ms_shipped = 0 AND ${where} ORDER BY 1`]))[0].rows.map((r) => String(r[0]));
+  const file = path.join(dir, 'werk.sql');
+  let text = '';
+  /** Verbindung des Benutzers mit Standardschema werk */
+  let owner = '';
+
+  await step('Quelle: Benutzer mit Standardschema werk legt alles ohne Schema an', async () => {
+    await run(sa, 'master', [dropDb(x), dropDb(y), dropLogin, `CREATE DATABASE [${x}]`, `CREATE LOGIN [${login}] WITH PASSWORD = '${input.password}', CHECK_POLICY = OFF`]);
+    await run(sa, x, ['CREATE SCHEMA werk', `CREATE USER [${login}] FOR LOGIN [${login}] WITH DEFAULT_SCHEMA = werk`, `ALTER ROLE db_owner ADD MEMBER [${login}]`]);
+    owner = (await store.save({ ...input, name: 'mssql werk', user: login })).id;
+    await run(owner, x, [
+      'CREATE TABLE person (nr int PRIMARY KEY, name varchar(40) NOT NULL)',
+      'CREATE TABLE schicht (id int PRIMARY KEY, nr int NOT NULL, tag date NOT NULL)',
+      'CREATE TABLE zulage (id int PRIMARY KEY, betrag decimal(9,2) NOT NULL)',
+      'CREATE TABLE protokoll (id int IDENTITY PRIMARY KEY, hinweis varchar(40) NOT NULL)',
+      // wie gemeldet: Spaltenliste im Kopf, Tabellen im Rumpf ohne Schema, Komma-Join
+      'CREATE VIEW v_plan (tag, name) AS SELECT s.tag, p.name FROM schicht s, person p WHERE s.nr = p.nr',
+      'CREATE VIEW v_oben AS SELECT tag, name FROM v_plan',
+      'CREATE FUNCTION f_anzahl() RETURNS int AS BEGIN RETURN (SELECT COUNT(*) FROM zulage) END',
+      'CREATE PROCEDURE p_zaehl AS SELECT COUNT(*) AS n FROM protokoll',
+      "CREATE TRIGGER /* Protokoll */ tr_zulage ON zulage AFTER INSERT AS INSERT INTO protokoll (hinweis) SELECT 'neu' FROM inserted",
+      "INSERT INTO person VALUES (1, 'Kunde 0001'), (2, 'Kunde 0002')",
+      "INSERT INTO schicht VALUES (1, 1, '2025-01-06'), (2, 2, '2025-01-06'), (3, 1, '2025-01-07')",
+      'INSERT INTO zulage VALUES (1, 12.50), (2, 20)',
+    ]);
+    // umbenannt und ins Schema verschoben: gespeichert bleibt „CREATE VIEW dbo.v_alt“
+    await run(sa, x, ['CREATE VIEW dbo.v_alt AS SELECT 1 AS x', "EXEC sp_rename 'dbo.v_alt', 'v_neu'", 'ALTER SCHEMA werk TRANSFER dbo.v_neu']);
+    assert.deepEqual(await names(x, "o.type IN ('U', 'V', 'P', 'FN', 'TR') AND s.name <> 'werk'"), [], 'alles im Schema werk');
+    assert.match(await m.getDdl({ connectionId: sa, database: x, schema: 'werk', name: 'v_plan', kind: 'view' }), /^CREATE VIEW v_plan /, 'Text ohne Schema gespeichert');
+  });
+
+  await step('Dump: Schema und Name im Kopf, bei Triggern auch die Tabelle; Hinweis zur Grenze', async () => {
+    nextFile = file;
+    const objects = await m.listObjects(sa, x, 'werk');
+    const pick = (kind: string) => objects.filter((o) => (o.kind === 'view') === (kind === 'view')).map((o) => ({ schema: 'werk', name: o.name }));
+    const s = await waitJob(
+      (await m.startDump({ connectionId: sa, database: x, tables: pick('table'), views: pick('view'), structure: true, data: true, dropFirst: true, targetDialect: 'mssql', rowsPerInsert: 100, baseName: 'x', routines: true }))!,
+    );
+    assert.equal(s.state, 'done', s.error);
+    assert.deepEqual(s.log, [], s.log.join(' | '));
+    text = readFileSync(file, 'utf8');
+    assert.match(text, /^CREATE OR ALTER VIEW \[werk\]\.\[v_plan\] \(tag, name\) AS SELECT s\.tag, p\.name FROM schicht s, person p /m);
+    assert.match(text, /^CREATE OR ALTER VIEW \[werk\]\.\[v_neu\] AS SELECT 1 AS x/m, 'Name aus dem Katalog, nicht der alte aus dem Text');
+    assert.match(text, /^CREATE OR ALTER FUNCTION \[werk\]\.\[f_anzahl\]\(\) /m);
+    assert.match(text, /^CREATE OR ALTER PROCEDURE \[werk\]\.\[p_zaehl\] AS /m);
+    assert.match(text, /^CREATE OR ALTER TRIGGER \/\* Protokoll \*\/ \[werk\]\.\[tr_zulage\] ON \[werk\]\.\[zulage\] AFTER INSERT AS INSERT INTO protokoll /m);
+    assert.match(text, /^-- .*ALTER USER \[benutzer\] WITH DEFAULT_SCHEMA = \[werk\];$/m);
+    assert.ok(!/^CREATE (OR ALTER )?(VIEW|FUNCTION|PROCEDURE|TRIGGER) (?!\[werk\]\.|\/\*)/m.test(text), 'kein Kopf ohne Schema');
+  });
+
+  await step('als Benutzer mit Standardschema dbo in eine leere Datenbank einspielen: alles im Schema werk', async () => {
+    assert.equal(await scalar(sa, 'master', 'SELECT SCHEMA_NAME()'), 'dbo');
+    const imp = await waitJob(await m.startImport({ connectionId: sa, database: y, createDatabase: true, file, stopOnError: true, transaction: true, skipUse: true }));
+    assert.equal(imp.state, 'done', imp.error);
+    assert.deepEqual(await names(y, "o.type IN ('V', 'P', 'FN', 'TR')"), ['werk.f_anzahl', 'werk.p_zaehl', 'werk.tr_zulage', 'werk.v_neu', 'werk.v_oben', 'werk.v_plan']);
+    assert.deepEqual(await names(y, "o.type = 'U'"), ['werk.person', 'werk.protokoll', 'werk.schicht', 'werk.zulage']);
+    assert.equal(await scalar(sa, y, "SELECT OBJECT_SCHEMA_NAME(parent_id) + '.' + OBJECT_NAME(parent_id) FROM sys.triggers WHERE name = 'tr_zulage'"), 'werk.zulage');
+    // die Rümpfe ohne Schema finden ihre Tabellen im Schema des Objekts
+    assert.equal(Number(await scalar(sa, y, 'SELECT COUNT(*) FROM werk.v_oben')), 3);
+    assert.equal(Number(await scalar(sa, y, 'SELECT werk.f_anzahl()')), 2);
+    assert.equal(Number(await scalar(sa, y, 'EXEC werk.p_zaehl')), 2, 'Protokoll: zwei Zeilen aus der Quelle (der Trigger kommt erst nach den Daten)');
+    await run(sa, y, ['INSERT INTO werk.zulage VALUES (3, 5)']);
+    assert.equal(Number(await scalar(sa, y, 'EXEC werk.p_zaehl')), 3, 'Trigger schreibt ins Protokoll');
+  });
+
+  await step('noch einmal in dieselbe Datenbank (DROP vorab mit Schema)', async () => {
+    const imp = await waitJob(await m.startImport({ connectionId: sa, database: y, createDatabase: false, file, stopOnError: true, transaction: true, skipUse: true }));
+    assert.equal(imp.state, 'done', imp.error);
+    assert.equal(Number(await scalar(sa, y, "SELECT COUNT(*) FROM sys.objects WHERE is_ms_shipped = 0 AND type IN ('V', 'P', 'FN', 'TR') AND schema_id = SCHEMA_ID('werk')")), 6);
+    assert.equal(Number(await scalar(sa, y, 'SELECT COUNT(*) FROM werk.zulage')), 2);
+  });
+
+  await step('Grenze: dynamisches SQL im Rumpf richtet sich nach dem Standardschema des Aufrufers', async () => {
+    await run(sa, y, ["CREATE PROCEDURE werk.p_dyn AS EXEC('SELECT COUNT(*) AS n FROM zulage')", `CREATE USER [${login}] FOR LOGIN [${login}] WITH DEFAULT_SCHEMA = werk`, `ALTER ROLE db_owner ADD MEMBER [${login}]`]);
+    await assert.rejects(run(sa, y, ['EXEC werk.p_dyn']), /zulage/, 'Standardschema dbo: zulage nicht gefunden');
+    assert.equal(Number(await scalar(owner, y, 'EXEC werk.p_dyn')), 2, 'Standardschema werk: gefunden');
+  });
+
+  await step('aufräumen', async () => {
+    // erst die Verbindungen des Logins schließen: ein angemeldetes Login lässt sich nicht löschen
+    await m.disconnect(owner);
+    await run(sa, 'master', [dropDb(x), dropDb(y), dropLogin]);
+  });
+}
 
 async function main() {
   assertTestContainers([{ name: 'mssql', host: '127.0.0.1', port: PORT }]);
@@ -211,6 +310,8 @@ async function main() {
     const running = await scalar(id, db, "SELECT COUNT(*) FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t WHERE t.text LIKE '%REPLICATE(''x'', 2000) AS pad%' AND r.session_id <> @@SPID");
     assert.equal(Number(running), 0, 'Anfrage läuft auf dem Server weiter');
   });
+
+  await schemaDump(id);
 
   await m.shutdown();
   console.log(failed ? `\n${failed} Fehler` : '\nalles ok');

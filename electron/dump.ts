@@ -6,7 +6,7 @@ import { ANON_SHORT, suggestAnonRule } from '../shared/anonymize-rules';
 import { commentText, literal, quoteIdent } from '../shared/sql-util';
 import { Anonymizer, spreadRules, uniqueColumns, type AnonColumn } from './anonymize';
 import { errorText, type CancelCheck, type MetaDriver, type RowSink, type TypeDdl } from './drivers/common';
-import { createOrAlter, dumpScript } from './routines';
+import { createOrAlter, dumpScript, mssqlHead } from './routines';
 import { closeStream, type ExportCell } from './export';
 import { chunks, COMPOSITE_CHUNK, KEY_CHUNK, keyWhere, planSubset, ruleQuery, tableId } from './subset';
 
@@ -32,6 +32,8 @@ export interface DumpProgress {
 }
 
 const DEFAULT_SCHEMA: Record<Dialect, string> = { mysql: '', postgres: 'public', mssql: 'dbo', elasticsearch: '' };
+/** SQL Server: Kopf der gespeicherten Definition nicht lesbar – das Schema ließ sich nicht hineinschreiben */
+const NO_HEAD = 'Kopf der Definition nicht erkannt – ohne Schema übernommen; das Objekt landet im Standardschema dessen, der einspielt.';
 /** ein INSERT höchstens so groß (wie net_buffer_length bei mysqldump): MariaDB nimmt standardmäßig 16 MB je Paket an */
 const INSERT_BYTES = 1024 * 1024;
 
@@ -187,8 +189,12 @@ export async function writeDump(
           // ohne DEFINER (anderer Server, andere Benutzer) und ohne Datenbanknamen (Einspielen in andere Datenbank)
           ddl = ddl.replace(/\s+DEFINER\s*=\s*\S+@\S+/i, '').replace(new RegExp('`' + req.database.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '`\\.', 'g'), '');
         }
-        // SQL Server speichert den Text der letzten Anweisung – auch ein ALTER VIEW
-        if (dst === 'mssql') ddl = createOrAlter(ddl);
+        // SQL Server speichert den Text der letzten Anweisung – auch ein ALTER VIEW, und oft ohne Schema im Kopf
+        if (dst === 'mssql') {
+          const head = mssqlHead(ddl, v.schema, v.name);
+          if (head === null) progress.warnings.push(`View ${v.name}: ${NO_HEAD}`);
+          ddl = head ?? createOrAlter(ddl);
+        }
         viewTargets.push({ ...v, toSchema: dst === 'mysql' ? '' : v.schema, toName: v.name, ddl, materialized: /^CREATE\s+MATERIALIZED\s+VIEW\b/i.test(ddl) });
       }
       orderByUse(viewTargets);
@@ -360,7 +366,9 @@ export async function writeDump(
               // Trigger nur zu Tabellen und Views, die im Dump sind (INSTEAD OF auf Views zählt mit)
               if (r.kind === 'trigger' && !tables.some((t) => t.schema === schema && t.name === r.table) && !viewTargets.some((v) => v.schema === schema && v.name === r.table)) continue;
               try {
-                routines.push({ schema, r, ddl: await driver.routineDdl(req.database, schema, r) });
+                const ddl = await driver.routineDdl(req.database, schema, r);
+                if (dst === 'mssql' && mssqlHead(ddl.trim(), schema, r.name, r.table) === null) progress.warnings.push(`${r.name}: ${NO_HEAD}`);
+                routines.push({ schema, r, ddl });
               } catch (e) {
                 progress.warnings.push(`${r.name} übersprungen: ${errorText(e)}`);
               }
@@ -376,6 +384,21 @@ export async function writeDump(
           await out.write(dumpScript(dst, dst === 'mysql' ? '' : x.schema, x.r, x.ddl, req.dropFirst));
         }
       };
+      // SQL Server: Routinen außerhalb von dbo – was das Schema im Kopf löst und was nicht
+      const offDbo = dst === 'mssql' ? [...new Set(routines.map((x) => x.schema))].filter((x) => x !== DEFAULT_SCHEMA.mssql) : [];
+      if (offDbo.length) {
+        const example = `ALTER USER [benutzer] WITH DEFAULT_SCHEMA = ${q(offDbo[0])};`;
+        const lines = [
+          `Schema: Funktionen, Prozeduren, Trigger und Views stehen mit Schema im Kopf (${offDbo.map((x) => `${q(x)}.[…]`).join(', ')}).`,
+          'Namen ohne Schema im Rumpf sucht SQL Server dann im Schema des Objekts, danach in dbo – gleich, wer einspielt.',
+          "Grenze: dynamisches SQL (EXEC('…'), sp_executesql), EXEC einer Prozedur ohne Schema und DDL im Rumpf richten sich",
+          'erst beim Ausführen nach dem Standardschema des Aufrufers – wie in der Quelle. Wer solche Routinen aufruft, braucht',
+          `dasselbe Standardschema: ${example}`,
+          '(nicht für dbo und sysadmin: dort bleibt nur, die Namen in der Routine zu qualifizieren)',
+        ];
+        // eigener Batch: sonst würde der Hinweis Teil der ersten gespeicherten Definition
+        await out.write(`\n${lines.map((l) => `-- ${commentText(l)}\n`).join('')}GO\n`);
+      }
       await writeRoutines(['function']);
 
       // Views (nur gleicher Datenbanktyp)

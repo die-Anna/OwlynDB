@@ -335,6 +335,16 @@ Rechtsklick im Baum:
 Prozeduren, Funktionen und Trigger nimmt der Dump beim gleichen Datenbanktyp mit (Funktionen vor den Views, Trigger erst nach den
 Daten, damit sie beim Einspielen nicht auslösen). Rechte und Benutzer enthält er nicht.
 
+SQL Server speichert Views, Prozeduren, Funktionen und Trigger im Wortlaut, oft ohne Schema (`CREATE VIEW v AS SELECT … FROM t`). Der
+Dump schreibt Schema und Namen aus dem Katalog in den Kopf (`CREATE OR ALTER VIEW [werk].[v]`, bei Triggern auch `ON [werk].[t]`) und
+lässt den Rumpf, wie er ist. So landet alles im Schema der Quelle, auch wenn das Standardschema dessen, der einspielt, ein anderes ist
+(etwa `dbo`) – und Namen ohne Schema im Rumpf sucht SQL Server dann im Schema des Objekts, danach in `dbo`. **Grenze:** Dynamisches SQL
+(`EXEC('…')`, `sp_executesql`), `EXEC` einer Prozedur ohne Schema und DDL im Rumpf richten sich erst beim Ausführen nach dem
+Standardschema des Aufrufers, wie in der Quelle. Wer solche Routinen aufruft, braucht dasselbe Standardschema
+(`ALTER USER [benutzer] WITH DEFAULT_SCHEMA = [werk];`, nicht möglich für `dbo` und `sysadmin`); der Dump schreibt dazu einen Hinweis vor
+die Routinen, sobald welche außerhalb von `dbo` dabei sind. Erkennt der Dump den Kopf einer Definition nicht, übernimmt er sie
+unverändert und meldet es im Protokoll.
+
 ## Schema-Vergleich
 
 Rechtsklick auf eine Datenbank bzw. ein Schema → **Schema vergleichen …** öffnet einen Vergleichs-Tab. Quelle und Ziel wählen
@@ -515,7 +525,7 @@ npm run test:haproxy                                              # echter HAPro
 npm run test:edit                                                 # Bearbeiten: Anweisungen, Transaktion, Konflikte (alle drei Datenbanken)
 npm run test:routines                                             # Prozeduren, Funktionen, Trigger: Liste, Text, Ändern, Dump
 npm run test:mysql                                                # MySQL/MariaDB: Geometrie und JSON roh, Suche mit ?, Sequenzen, NO_BACKSLASH_ESCAPES, Export-Abbruch, berechnete Spalten im Dump
-npm run test:mssql                                                # SQL Server: Genauigkeit (decimal, datetime2, datetimeoffset, real), Systemversionierung, Views, Trigger, Plan, Export-Abbruch
+npm run test:mssql                                                # SQL Server: Genauigkeit (decimal, datetime2, datetimeoffset, real), Systemversionierung, Views, Trigger, Plan, Export-Abbruch, Dump eines Schemas ungleich dbo
 npm run test:search                                               # Objektsuche (alle drei Datenbanken)
 npm run test:compare                                              # Schema-Vergleich: Unterschiede, Skript ausführen, danach gleich
 npm run test:plan                                                 # Ausführungsplan: 59 aufgezeichnete Ausgaben (PostgreSQL 17, MySQL 8.4, MariaDB 10.5/11.8, SQL Server 2022) und alle vier Test-Datenbanken; ohne Docker: node dist-electron/electron/test/plan.test.js offline

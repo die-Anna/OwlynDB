@@ -13,6 +13,40 @@ export function createOrAlter(ddl: string): string {
   return `${m[1]}CREATE OR ALTER${m[3]}${m[4]}${ddl.slice(m[0].length)}`;
 }
 
+/** Leerraum oder Kommentar zwischen zwei Wörtern des Kopfs */
+const GAP = String.raw`(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)`;
+/** SQL-Server-Bezeichner: [so], "so" oder bloß */
+const IDENT = String.raw`(?:\[(?:[^\]]|\]\])*\]|"(?:[^"]|"")*"|[\p{L}\p{N}_@#$]+)`;
+const NAME = String.raw`(?:${IDENT}${GAP}*\.${GAP}*)?${IDENT}`;
+const MSSQL_HEAD = new RegExp(String.raw`^(${GAP}*)(?:CREATE${GAP}+OR${GAP}+ALTER|CREATE|ALTER)(${GAP}+(?:PROCEDURE|PROC|FUNCTION|TRIGGER|VIEW)${GAP}+)${NAME}`, 'iu');
+const MSSQL_TRIGGER_ON = new RegExp(String.raw`^(${GAP}+ON${GAP}+)(${NAME})`, 'iu');
+
+/**
+ * SQL Server, Kopf für den Dump: „CREATE OR ALTER VIEW [schema].[name]“, bei Triggern auch „ON [schema].[tabelle]“ – Schema und
+ * Name aus dem Katalog. Gespeichert ist der Text so, wie er einmal ausgeführt wurde: oft ohne Schema (dann legte ihn das
+ * Standardschema dessen fest, der ihn anlegte), nach sp_rename bzw. ALTER SCHEMA … TRANSFER sogar mit dem alten Namen.
+ * Ohne Schema im Kopf landete das Objekt beim Einspielen im Standardschema des Einspielenden: Views fänden ihre Tabellen
+ * nicht (Msg 208), Trigger ihre Tabelle nicht (Msg 8197).
+ *
+ * Der Rumpf bleibt wörtlich: Steht das Schema im Kopf, sucht SQL Server Namen ohne Schema im Rumpf im Schema des Objekts und
+ * danach in dbo – unabhängig vom Standardschema. Ausnahmen (zur Laufzeit, nach dem Standardschema des Aufrufers, wie in der
+ * Quelle): dynamisches SQL, EXEC einer Prozedur ohne Schema, DDL im Rumpf.
+ *
+ * null: Kopf nicht erkannt (der Aufrufer nimmt den Text unverändert und meldet es).
+ */
+export function mssqlHead(ddl: string, schema: string, name: string, table?: string): string | null {
+  const q = (s: string) => quoteIdent('mssql', s);
+  const m = MSSQL_HEAD.exec(ddl);
+  if (!m) return null;
+  let rest = ddl.slice(m[0].length);
+  if (table !== undefined && /TRIGGER/i.test(m[2])) {
+    const on = MSSQL_TRIGGER_ON.exec(rest);
+    if (!on) return null;
+    rest = `${on[1]}${q(schema)}.${q(table)}${rest.slice(on[0].length)}`;
+  }
+  return `${m[1]}CREATE OR ALTER${m[2]}${q(schema)}.${q(name)}${rest}`;
+}
+
 /**
  * Text einer Routine zum Ansehen und Ändern im Abfrage-Tab. Ausgeführt wird nichts von selbst; das Skript ist so
  * vorbereitet, dass F5 die Routine ändert (SQL Server CREATE OR ALTER, PostgreSQL CREATE OR REPLACE bei Funktionen,
@@ -58,6 +92,8 @@ export function dumpScript(dialect: Dialect, schema: string, r: RoutineInfo, ddl
     const args = r.args ?? '';
     return (drop ? `DROP ${kw} IF EXISTS ${q(schema)}.${q(r.name)}(${args});\n` : '') + `${ddl.trim()};\n`;
   }
-  // gespeichert ist der Text der letzten Anweisung, womöglich ein ALTER – das scheiterte, wo die Routine fehlt
-  return (drop ? `DROP ${kw} IF EXISTS ${q(schema)}.${q(r.name)};\nGO\n` : '') + `${createOrAlter(ddl.trim())}\nGO\n`;
+  // gespeichert ist der Text der letzten Anweisung, womöglich ein ALTER – das scheiterte, wo die Routine fehlt; und oft ohne
+  // Schema im Kopf – dann landete sie im Standardschema dessen, der einspielt
+  const body = ddl.trim();
+  return (drop ? `DROP ${kw} IF EXISTS ${q(schema)}.${q(r.name)};\nGO\n` : '') + `${mssqlHead(body, schema, r.name, r.table) ?? createOrAlter(body)}\nGO\n`;
 }

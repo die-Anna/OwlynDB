@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import type { ColumnInfo, TableInfo } from '../../../shared/api-types';
 import { generatedExpressions, mysqlDefault } from '../../drivers/mysql';
 import { columnSql, indexSql, mapType, orderByRefs, orderByUse, valueConverter } from '../../dump';
-import { createOrAlter, dumpScript, editorScript } from '../../routines';
+import { createOrAlter, dumpScript, editorScript, mssqlHead } from '../../routines';
 
 const col = (dataType: string, extra: Partial<ColumnInfo> = {}): ColumnInfo => ({ name: 'c', dataType, nullable: true, defaultValue: null, primaryKey: false, autoIncrement: false, ...extra });
 const info = (columns: ColumnInfo[], extra: Partial<TableInfo> = {}): TableInfo => ({ columns, indexes: [], foreignKeys: [], referencedBy: [], ...extra });
@@ -218,6 +218,55 @@ test('F020/F036: SQL Server – gespeicherte ALTER-Definitionen werden CREATE OR
   const r = { name: 'p', kind: 'procedure' as const };
   assert.match(dumpScript('mssql', 'dbo', r, 'ALTER PROCEDURE dbo.p AS SELECT 1', false), /^CREATE OR ALTER PROCEDURE/);
   assert.match(editorScript('mssql', 'dbo', r, '-- Kopf\nALTER PROCEDURE dbo.p AS SELECT 1'), /^-- Kopf\nCREATE OR ALTER PROCEDURE/);
+});
+
+test('SQL Server, Dump: Schema und Name aus dem Katalog im Kopf, bei Triggern auch die Tabelle (mssqlHead)', () => {
+  // ohne Schema gespeichert: im Dump mit – sonst landete das Objekt im Standardschema dessen, der einspielt
+  assert.equal(
+    mssqlHead('CREATE VIEW v_plan (tag, name) AS SELECT s.tag, p.name FROM schicht s, person p', 'werk', 'v_plan'),
+    'CREATE OR ALTER VIEW [werk].[v_plan] (tag, name) AS SELECT s.tag, p.name FROM schicht s, person p',
+  );
+  assert.equal(mssqlHead('create view v(a) as select 1', 'werk', 'v'), 'CREATE OR ALTER view [werk].[v](a) as select 1');
+  assert.equal(mssqlHead('ALTER PROC p @a int AS SELECT @a', 'werk', 'p'), 'CREATE OR ALTER PROC [werk].[p] @a int AS SELECT @a');
+  assert.equal(mssqlHead('CREATE FUNCTION f(@a int) RETURNS int AS BEGIN RETURN @a END', 'werk', 'f'), 'CREATE OR ALTER FUNCTION [werk].[f](@a int) RETURNS int AS BEGIN RETURN @a END');
+  // schon mit Schema, in jeder Schreibweise: bleibt eines, kein doppeltes
+  for (const head of ['werk.p', '[werk].[p]', '"werk"."p"', 'werk . [p]', '[werk]./* x */p']) {
+    assert.equal(mssqlHead(`CREATE OR ALTER PROCEDURE ${head} AS SELECT 1`, 'werk', 'p'), 'CREATE OR ALTER PROCEDURE [werk].[p] AS SELECT 1', head);
+  }
+  // Kommentare davor und im Kopf bleiben; ein CREATE im Kommentar zählt nicht
+  assert.equal(
+    mssqlHead('-- create view alt\n/* noch */\nCREATE /* a */ VIEW -- b\n v AS SELECT 1', 'werk', 'v'),
+    '-- create view alt\n/* noch */\nCREATE OR ALTER /* a */ VIEW -- b\n [werk].[v] AS SELECT 1',
+  );
+  // nach sp_rename / ALTER SCHEMA … TRANSFER steht im Text noch der alte Name: es gilt der Katalog
+  assert.equal(mssqlHead('CREATE VIEW dbo.v_alt AS SELECT 1 AS a', 'werk', 'v_neu'), 'CREATE OR ALTER VIEW [werk].[v_neu] AS SELECT 1 AS a');
+  // Namen mit Sonderzeichen
+  assert.equal(mssqlHead('CREATE VIEW [a]]b].[v w] AS SELECT 1', 'a]b', 'v w'), 'CREATE OR ALTER VIEW [a]]b].[v w] AS SELECT 1');
+  assert.equal(mssqlHead('CREATE PROCEDURE größe#1 AS SELECT 1', 'werk', 'größe#1'), 'CREATE OR ALTER PROCEDURE [werk].[größe#1] AS SELECT 1');
+  // Trigger: auch die Tabelle hinter ON – mit Schema im Namen sucht SQL Server sie sonst vergeblich (Msg 1088)
+  assert.equal(
+    mssqlHead('CREATE TRIGGER tr_zulage ON zulage AFTER INSERT AS SELECT 1', 'werk', 'tr_zulage', 'zulage'),
+    'CREATE OR ALTER TRIGGER [werk].[tr_zulage] ON [werk].[zulage] AFTER INSERT AS SELECT 1',
+  );
+  assert.equal(
+    mssqlHead('/* Protokoll */\nalter trigger [dbo].[tr]\n  on dbo . [zu lage]\n  instead of delete as select 1', 'werk', 'tr', 'zu lage'),
+    '/* Protokoll */\nCREATE OR ALTER trigger [werk].[tr]\n  on [werk].[zu lage]\n  instead of delete as select 1',
+  );
+  // ein ON weiter hinten (JOIN … ON) wird nicht angefasst
+  const body = 'CREATE TRIGGER tr ON t AFTER INSERT AS SELECT 1 FROM a JOIN b ON a.id = b.id';
+  assert.equal(mssqlHead(body, 'werk', 'tr', 't'), 'CREATE OR ALTER TRIGGER [werk].[tr] ON [werk].[t] AFTER INSERT AS SELECT 1 FROM a JOIN b ON a.id = b.id');
+  // nicht erkannt: null – der Aufrufer nimmt den Text unverändert und meldet es
+  assert.equal(mssqlHead('SELECT 1', 'werk', 'v'), null);
+  assert.equal(mssqlHead('CREATE TABLE t (a int)', 'werk', 't'), null);
+  assert.equal(mssqlHead('CREATE TRIGGER tr AFTER INSERT AS SELECT 1', 'werk', 'tr', 't'), null);
+  // dumpScript: DROP und Kopf mit demselben Namen; unerkannt wie bisher
+  assert.equal(
+    dumpScript('mssql', 'werk', { name: 'tr', kind: 'trigger', table: 't' }, 'CREATE TRIGGER tr ON t AFTER INSERT AS SELECT 1', true),
+    'DROP TRIGGER IF EXISTS [werk].[tr];\nGO\nCREATE OR ALTER TRIGGER [werk].[tr] ON [werk].[t] AFTER INSERT AS SELECT 1\nGO\n',
+  );
+  assert.equal(dumpScript('mssql', 'werk', { name: 'p', kind: 'procedure' }, '  ALTER PROCEDURE p AS SELECT 1  ', false), 'CREATE OR ALTER PROCEDURE [werk].[p] AS SELECT 1\nGO\n');
+  // der Editor zeigt weiter den gespeicherten Wortlaut
+  assert.equal(editorScript('mssql', 'werk', { name: 'p', kind: 'procedure' }, 'ALTER PROCEDURE p AS SELECT 1'), 'CREATE OR ALTER PROCEDURE p AS SELECT 1\nGO\n');
 });
 
 test('F168: Namen mit Zeilenumbruch bleiben in den Kommentarzeilen des Editor-Skripts', () => {

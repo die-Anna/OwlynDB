@@ -276,9 +276,22 @@ export class MysqlDriver implements MetaDriver {
       ),
       this.isMariaDb(),
     ]);
+    // VIRTUAL GENERATED / STORED GENERATED (nicht DEFAULT_GENERATED: das ist ein Ausdruck als Standardwert)
+    const isGenerated = (extra: string) => /\bGENERATED\b/i.test(extra) && !/DEFAULT_GENERATED/i.test(extra);
+    // MySQL 8 liefert GENERATION_EXPRESSION wie in ein Literal gepackt (\' statt ', \\ statt \, Umlaute doppelt kodiert):
+    // so wäre der Ausdruck kein gültiges SQL. Im Wortlaut steht er in SHOW CREATE TABLE. MariaDB liefert ihn richtig.
+    let exprs = new Map<string, string>();
+    if (!mariadb && rows.some((r) => isGenerated(r.extra))) {
+      try {
+        const show = await this.q<Record<string, string>[]>(`SHOW CREATE TABLE ${quote(database)}.${quote(table)}`);
+        exprs = generatedExpressions(show[0]?.['Create Table'] ?? '');
+      } catch {
+        // ohne SHOW CREATE TABLE bleibt der Katalogtext, eine Ebene entpackt
+      }
+    }
     return rows.map((r) => {
-      // VIRTUAL GENERATED / STORED GENERATED (nicht DEFAULT_GENERATED: das ist ein Ausdruck als Standardwert)
-      const generated = /\bGENERATED\b/i.test(r.extra) && !/DEFAULT_GENERATED/i.test(r.extra);
+      const generated = isGenerated(r.extra);
+      if (generated && !mariadb) r.expr = exprs.get(r.name) ?? (r.expr ?? '').replace(/\\([\s\S])/g, '$1');
       const onUpdate = /on update (\S+)/i.exec(r.extra)?.[1];
       return {
         name: r.name,
@@ -798,6 +811,74 @@ export function mysqlDefault(raw: string | null, extra: string, type: string, ma
   if (/^bit\b/i.test(type) && /^b'[01]*'$/i.test(raw)) return raw;
   if (NUMERIC_TYPE.test(type) && /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(raw)) return raw;
   return literal('mysql', raw);
+}
+
+/**
+ * Ausdrücke der berechneten Spalten aus dem Text von SHOW CREATE TABLE: Spaltenname → Ausdruck ohne die äußere Klammer.
+ * Gelesen wird Zeichen für Zeichen (Literale, Bezeichner in ` ` oder " ", Klammertiefe) – ein Kommentar oder Standardwert,
+ * in dem „GENERATED ALWAYS AS (“ als Text steht, zählt so nicht.
+ */
+export function generatedExpressions(ddl: string): Map<string, string> {
+  const out = new Map<string, string>();
+  /** hinter das Ende des Literals/Bezeichners, das bei k beginnt (Backslash maskiert nur in Literalen) */
+  const skipQuoted = (k: number): number => {
+    const quoteChar = ddl[k++];
+    while (k < ddl.length) {
+      if (ddl[k] === '\\' && quoteChar !== '`') k += 2;
+      else if (ddl[k] !== quoteChar) k++;
+      else if (ddl[k + 1] === quoteChar) k += 2;
+      else return k + 1;
+    }
+    return k;
+  };
+  let depth = 0;
+  // Spalte, in deren Definition wir stehen (null: Schlüssel, Einschränkung, außerhalb der Liste)
+  let column: string | null = null;
+  let itemStart = false;
+  let i = 0;
+  while (i < ddl.length) {
+    const ch = ddl[i];
+    if (ch === '`' || ch === "'" || ch === '"') {
+      const end = skipQuoted(i);
+      // eine Spaltendefinition beginnt mit dem Namen in ` ` (bei ANSI_QUOTES in " ")
+      if (depth === 1 && itemStart && ch !== "'") column = ddl.slice(i + 1, end - 1).split(ch + ch).join(ch);
+      itemStart = false;
+      i = end;
+    } else if (ch === '(') {
+      depth++;
+      i++;
+      if (depth === 1) {
+        itemStart = true;
+        column = null;
+      } else if (depth === 2 && column !== null && /\bGENERATED\s+ALWAYS\s+AS\s*$/i.test(ddl.slice(Math.max(0, i - 40), i - 1))) {
+        const start = i;
+        let open = 1;
+        while (i < ddl.length && open > 0) {
+          const c = ddl[i];
+          if (c === '`' || c === "'" || c === '"') {
+            i = skipQuoted(i);
+            continue;
+          }
+          if (c === '(') open++;
+          else if (c === ')') open--;
+          i++;
+        }
+        out.set(column, ddl.slice(start, i - 1));
+        depth--;
+      }
+    } else if (ch === ')') {
+      // Ende der Spaltenliste: dahinter kommen nur noch Tabellenoptionen
+      if (--depth === 0) break;
+      i++;
+    } else {
+      if (ch === ',' && depth === 1) {
+        itemStart = true;
+        column = null;
+      } else if (!/\s/.test(ch)) itemStart = false;
+      i++;
+    }
+  }
+  return out;
 }
 
 /** Server, auf dem eine Verbindung landet (hinter einem Load-Balancer nicht immer derselbe), und ihre Thread-ID */

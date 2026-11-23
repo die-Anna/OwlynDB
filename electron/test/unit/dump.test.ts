@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ColumnInfo, TableInfo } from '../../../shared/api-types';
-import { mysqlDefault } from '../../drivers/mysql';
+import { generatedExpressions, mysqlDefault } from '../../drivers/mysql';
 import { columnSql, indexSql, mapType, orderByRefs, orderByUse, valueConverter } from '../../dump';
 import { createOrAlter, dumpScript, editorScript } from '../../routines';
 
@@ -39,6 +39,31 @@ test('F010: berechnete Spalten – im selben Typ mit Ausdruck, sonst als normale
   assert.equal(w.length, 0);
   assert.equal(columnSql('postgres', 'mysql', col('integer', { generated: '(a * b)' }), 'int', w, 't'), '`c` int NULL');
   assert.match(w[0], /berechnet/);
+});
+
+test('MySQL 8: Ausdruck berechneter Spalten im Wortlaut aus SHOW CREATE TABLE (generatedExpressions)', () => {
+  const ddl =
+    'CREATE TABLE `ber` (\n' +
+    '  `id` int NOT NULL,\n' +
+    "  `category` varchar(50) DEFAULT 'GENERATED ALWAYS AS (nein)',\n" +
+    "  `category_key` varchar(50) GENERATED ALWAYS AS (ifnull(`category`,_utf8mb4'')) STORED,\n" +
+    "  `text` varchar(80) GENERATED ALWAYS AS (concat(`category`,_utf8mb4'it\\'s (ä) \\\\',_utf8mb4')')) VIRTUAL COMMENT 'GENERATED ALWAYS AS (auch nein)',\n" +
+    '  `dop``pelt` int GENERATED ALWAYS AS ((`id` * 2)) VIRTUAL NOT NULL,\n' +
+    '  PRIMARY KEY (`id`),\n' +
+    '  KEY `ix` ((lower(`category`)))\n' +
+    ") ENGINE=InnoDB COMMENT='x GENERATED ALWAYS AS (nie)'";
+  assert.deepEqual(
+    [...generatedExpressions(ddl)],
+    [
+      ['category_key', "ifnull(`category`,_utf8mb4'')"],
+      ['text', "concat(`category`,_utf8mb4'it\\'s (ä) \\\\',_utf8mb4')')"],
+      ['dop`pelt', '(`id` * 2)'],
+    ],
+  );
+  // ANSI_QUOTES: Bezeichner in " "
+  assert.deepEqual([...generatedExpressions('CREATE TABLE "t" (\n  "a" int,\n  "b" int GENERATED ALWAYS AS (("a" + 1)) STORED\n)')], [['b', '("a" + 1)']]);
+  assert.equal(generatedExpressions('CREATE TABLE `t` (\n  `a` int\n)').size, 0);
+  assert.equal(generatedExpressions('').size, 0);
 });
 
 test('F032: MySQL ON UPDATE CURRENT_TIMESTAMP bleibt im selben Typ, sonst Hinweis', () => {

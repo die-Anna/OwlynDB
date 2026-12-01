@@ -4,9 +4,12 @@
   <button type="button" class="btn icon" title="Neue Verbindung" (click)="state.editing.set('')"><app-icon name="plus" /></button>
   <button type="button" class="btn icon" title="Einstellungen exportieren oder importieren" (click)="settingsMenu($event)"><app-icon name="more" /></button>
 </div>
-<div class="filter">
+<div class="filter" [class.active]="!!filter()">
   <app-icon name="search" [size]="13" />
-  <input type="text" placeholder="Tabellen und Routinen filtern" [value]="filter()" (input)="filter.set($any($event.target).value)" (keydown.escape)="filter.set('')" />
+  <input #filterInput type="text" placeholder="Tabellen und Routinen filtern" [value]="filter()" (input)="filter.set($any($event.target).value)" (keydown.escape)="filter.set('')" />
+  @if (filter()) {
+    <button type="button" class="clear" title="Filter leeren (Esc)" aria-label="Filter leeren" (click)="clearFilter()"><app-icon name="close" [size]="12" /></button>
+  }
 </div>
 
 <div class="tree" role="tree" aria-label="Verbindungen">
@@ -71,7 +74,13 @@
       <ng-container *ngTemplateOutlet="node; context: { $implicit: c, depth: depth + 1 }" />
     } @empty {
       @if (!n.loading()) {
-        <div class="none" [style.padding-left.px]="26 + depth * 14">{{ filter() ? 'kein Treffer' : 'leer' }}</div>
+        <div class="none" [style.padding-left.px]="26 + depth * 14">
+          @if (filter().trim(); as f) {
+            kein Treffer für „{{ f }}“ – <button type="button" class="link" (click)="clearFilter()">Filter leeren</button>
+          } @else {
+            leer
+          }
+        </div>
       }
     }
   }

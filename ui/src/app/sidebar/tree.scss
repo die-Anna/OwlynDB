@@ -36,6 +36,12 @@
     border-color: var(--accent);
   }
 
+  // gefiltert: auch ohne Fokus sichtbar, dass der Baum nicht alles zeigt
+  &.active {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
   input {
     flex: 1;
     min-width: 0;
@@ -43,6 +49,21 @@
     padding: 0;
     background: transparent;
     color: var(--fg);
+  }
+
+  .clear {
+    display: inline-flex;
+    padding: 2px;
+    border: 0;
+    border-radius: 3px;
+    background: none;
+    color: var(--fg-dim);
+    cursor: pointer;
+
+    &:hover {
+      background: var(--bg-hover);
+      color: var(--fg);
+    }
   }
 }
 
@@ -187,8 +208,25 @@
   color: var(--fg-faint);
   font-style: italic;
   font-size: 12px;
-  height: 22px;
-  line-height: 22px;
+  // mit Suchwort und „Filter leeren“ darf der Hinweis umbrechen; einzeilig weiter 22 px hoch
+  padding-top: 3px;
+  padding-bottom: 3px;
+  padding-right: 8px;
+  line-height: 16px;
+  word-break: break-word;
+
+  .link {
+    border: 0;
+    padding: 0;
+    background: none;
+    color: var(--accent);
+    font-style: normal;
+    cursor: pointer;
+
+    &:hover {
+      text-decoration: underline;
+    }
+  }
 }
 
 .empty {

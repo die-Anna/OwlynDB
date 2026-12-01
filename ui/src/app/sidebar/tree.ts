@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal, effect, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, ElementRef, inject, signal, effect, untracked, viewChild } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import type { DbObject, Dialect, RoutineInfo, RoutineKind, SavedConnection } from '../../../../shared/api-types';
 import { objectName, selectTop } from '../../../../shared/sql-util';
@@ -71,6 +71,7 @@ export class Tree {
   protected settings = inject(SettingsService);
   private theme = inject(Theme);
   protected filter = signal('');
+  private filterInput = viewChild.required<ElementRef<HTMLInputElement>>('filterInput');
   protected selectedKey = signal<string | null>(null);
 
   /** Wurzelknoten je Verbindung; bleiben erhalten, solange die Verbindung existiert */
@@ -139,6 +140,12 @@ export class Tree {
     if (!f) return list;
     // Ordner bleiben stehen (ihr Inhalt wird gefiltert), Tabellen/Views/Routinen nach Namen
     return list.filter((c) => (c.kind !== 'object' && c.kind !== 'routine') || c.label.toLowerCase().includes(f));
+  }
+
+  /** Filter leeren (× im Feld oder Hinweis bei „kein Treffer“); der Fokus geht ins Feld, statt mit dem Knopf zu verschwinden */
+  protected clearFilter() {
+    this.filter.set('');
+    this.filterInput().nativeElement.focus();
   }
 
   protected rows(n: DbObject): string {

@@ -2,7 +2,7 @@
 #
 # Tag v* (git tag v0.1.0 && git push origin v0.1.0): alle drei Systeme, danach ein Entwurf des GitHub-Releases mit allen
 # Dateien – veröffentlicht wird er erst von Hand. Von Hand gestartet (Actions → Release → Run workflow): nur bauen, die Dateien
-# liegen dann als Artefakte am Lauf.
+# liegen dann einen Tag lang als Artefakte am Lauf.
 #
 # macOS geht nur auf einem Mac (dmg, Signatur), deshalb je System ein eigener Runner. Der Mac-Build ist ad hoc signiert, nicht
 # notarisiert (package.json build.mac.identity "-"): macOS fragt beim ersten Öffnen nach, siehe README.
@@ -43,13 +43,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # ohne npm-Cache: jedes Release ändert die Lockfiles, der Cache träfe nie und belegte nur Speicher auf GitHub
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            ui/package-lock.json
 
       - run: npm ci
       - run: npm ci
@@ -97,6 +94,8 @@ jobs:
           name: OwlynDB-${{ matrix.name }}
           path: ${{ matrix.files }}
           if-no-files-found: error
+          # nur zur Übergabe an den Schritt release, die Dateien liegen danach im Release – sonst 90 Tage ~750 MB
+          retention-days: 1
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

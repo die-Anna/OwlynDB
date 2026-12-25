@@ -409,6 +409,9 @@ Darunter steht das **Abgleich-Skript**, das das Ziel wie die Quelle macht: INSER
 Löschungen sind auskommentiert, bis du sie aktivierst. Ausgeführt wird nichts von selbst; *Im Abfrage-Tab öffnen (Ziel)* legt das
 Skript in einen Abfrage-Tab. Für Identitätsspalten setzt das Skript bei SQL Server `SET IDENTITY_INSERT`, bei PostgreSQL
 `OVERRIDING SYSTEM VALUE` und zieht danach die Sequenz nach.
+`TIMESTAMP` (MySQL/MariaDB) und `timestamptz` (PostgreSQL) werden auf beiden Seiten in UTC gelesen, verglichen und angezeigt; eine
+WHERE-Bedingung mit Uhrzeit für solche Spalten ist darum in UTC anzugeben. Hat das Ziel eine solche Spalte, stellt das Skript die
+Sitzung am Anfang auf UTC und am Ende auf die Vorgabe zurück. Bricht es dazwischen ab, bleibt die Sitzung bis zum Schließen auf UTC.
 
 Die Zuordnung geht über den Schlüssel, nicht über die Sortierung; unterschiedliche Kollationen stören also nicht. Zuerst liest
 OwlynDB das Ziel und merkt sich je Zeile nur Schlüssel und Prüfsumme. Dann liest es die Quelle (z. B. Prod) einmal und vergleicht.

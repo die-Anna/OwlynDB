@@ -128,7 +128,8 @@ async function compare(req: DataCompareRequest): Promise<DataCompareResult> {
 /** Abgleich-Skript in der Reihenfolge der Oberfläche: löschen, ändern, einfügen */
 function script(r: DataCompareResult): string[] {
   const of = (s: string) => r.rows.filter((x) => x.status === s).map((x) => x.sql);
-  return [...of('onlyTarget'), ...of('different'), ...(of('onlySource').length ? [...r.insertBefore, ...of('onlySource'), ...r.insertAfter] : [])];
+  const inserts = of('onlySource').length ? [...r.insertBefore, ...of('onlySource'), ...r.insertAfter] : [];
+  return [...r.scriptBefore, ...of('onlyTarget'), ...of('different'), ...inserts, ...r.scriptAfter];
 }
 
 const summary = (r: DataCompareResult) => `+${r.counts.onlySource} -${r.counts.onlyTarget} ≠${r.counts.different} =${r.counts.same}`;
@@ -177,6 +178,101 @@ async function recreate(name: Target, connectionId: string, dbs: string[]) {
 }
 
 const ids = new Map<Target, string>();
+
+// Review 25.12.2026, #74
+/** gleiche Zeitpunkte bei verschiedenen Zeitzonen der Sitzungen: MySQL über einen zweiten Server, PostgreSQL je Datenbank */
+async function timeZones(name: Target, id: string) {
+  const d = targets[name].dialect;
+  const my = d === 'mysql';
+  const other: Target = my ? (name === 'mysql' ? 'mariadb' : 'mysql') : name;
+  const otherId = my ? (await connection(other)).id : id;
+  const utc = my ? "SET time_zone = '+00:00'" : "SET TIME ZONE 'UTC'";
+  const away = my ? "SET time_zone = '-03:00'" : "SET TIME ZONE 'America/Lima'";
+  const zone = my ? 'timestamp(3) NULL' : 'timestamptz(3)';
+  await recreate(name, id, ['dc_tz_src']);
+  await recreate(other, otherId, ['dc_tz_dst']);
+  const fill = async (cid: string, db: string, rows: [number, string][]) =>
+    run(cid, db, [utc, 'DELETE FROM termine', `INSERT INTO termine VALUES ${rows.map(([i, t]) => `(${i}, '${t}')`).join(', ')}`]);
+  const source: [number, string][] = [
+    [1, '2024-06-01 10:00:00'], [2, '2024-01-01 12:00:00'], [3, '2024-06-01 08:00:00'], [4, '2024-07-01 23:30:00'],
+  ];
+  const target: [number, string][] = [source[0], source[1], [3, '2024-06-01 09:00:00']];
+  await run(id, 'dc_tz_src', [`CREATE TABLE termine (id int PRIMARY KEY, am ${zone})`]);
+  await run(otherId, 'dc_tz_dst', [`CREATE TABLE termine (id int PRIMARY KEY, am ${zone})`]);
+  await fill(id, 'dc_tz_src', source);
+  await fill(otherId, 'dc_tz_dst', target);
+
+  const restore: (() => Promise<unknown>)[] = [];
+  try {
+    let farId = otherId;
+    if (my) {
+      // die globale Zeitzone gilt für neue Sitzungen: eine neue Verbindung bekommt sie; danach sofort zurück
+      const [[before]] = await query(otherId, "SELECT @@global.time_zone");
+      restore.push(() => run(otherId, 'mysql', [`SET GLOBAL time_zone = '${before}'`]));
+      await run(otherId, 'mysql', ["SET GLOBAL time_zone = '+05:00'"]);
+      farId = (await connection(other)).id;
+    } else {
+      await run(id, 'postgres', ["ALTER DATABASE dc_tz_dst SET timezone = 'Asia/Tokyo'"]);
+      farId = (await connection(other)).id;
+    }
+    const req: DataCompareRequest = {
+      source: { connectionId: id, database: 'dc_tz_src', schema: SCHEMA[d], table: 'termine' },
+      target: { connectionId: farId, database: 'dc_tz_dst', schema: SCHEMA[d], table: 'termine' },
+    };
+    const instants = async () => {
+      const text = my ? "DATE_FORMAT(am, '%Y-%m-%d %H:%i:%s')" : "to_char(am AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')";
+      return (await query(farId, `SELECT id, ${text} FROM termine ORDER BY id`, 'dc_tz_dst', utc)).map((r) => [Number(r[0]), r[1]]);
+    };
+
+    const r = await compare(req);
+    assert.equal(summary(r), '+1 -0 ≠1 =2');
+    await run(farId, 'dc_tz_dst', [away, ...script(r)]);
+    assert.deepEqual(await instants(), source, 'Skript in einer Sitzung mit anderer Zeitzone');
+    assert.equal(summary(await compare(req)), '+0 -0 ≠0 =4');
+
+    await fill(farId, 'dc_tz_dst', target);
+    saveAs = path.join(dir, `${name}-zonen.sql`);
+    await job((await m.startDataCompareScript({ table: req, includeDeletes: true }))!);
+    await importFile(farId, 'dc_tz_dst', saveAs, d);
+    saveAs = '';
+    assert.deepEqual(await instants(), source, 'Skript als Datei');
+
+    if (!my) {
+      // MySQL nennt die Werte ohne Offset: erst der Kopf des Skripts macht daraus in timestamptz wieder UTC
+      const fromId = (await connection('mariadb')).id;
+      await recreate('mariadb', fromId, ['dc_tz_src']);
+      await run(fromId, 'dc_tz_src', ['CREATE TABLE termine (id int PRIMARY KEY, am timestamp(3) NULL)']);
+      await run(fromId, 'dc_tz_src', ["SET time_zone = '+00:00'", "INSERT INTO termine VALUES (1, '2024-08-01 06:00:00')"]);
+      restore.push(() => run(fromId, 'mysql', ['DROP DATABASE IF EXISTS dc_tz_src']));
+      await run(farId, 'dc_tz_dst', ['DELETE FROM termine']);
+      const fromMy = await compare({ ...req, source: { connectionId: fromId, database: 'dc_tz_src', schema: '', table: 'termine' } });
+      await run(farId, 'dc_tz_dst', [away, ...script(fromMy)]);
+      assert.deepEqual(await instants(), [[1, '2024-08-01 06:00:00']], 'MySQL nach PostgreSQL');
+    }
+  } finally {
+    for (const undo of restore) await undo();
+    const drop = (db: string) => `DROP DATABASE IF EXISTS ${db}${my ? '' : ' WITH (FORCE)'}`;
+    await run(id, targets[name].admin, [drop('dc_tz_src')]);
+    await run(otherId, targets[other].admin, [drop('dc_tz_dst')]);
+  }
+}
+
+/** Zeilen einer Abfrage, vorher die Anweisung setup in derselben Sitzung */
+async function query(connectionId: string, sql: string, db = 'mysql', setup?: string) {
+  const { sessionId } = await m.openSession(connectionId, db);
+  try {
+    let rows: unknown[][] = [];
+    for (const s of setup ? [setup, sql] : [sql]) {
+      const r = await m.runQuery(sessionId, [{ sql: s, offset: 0 }], 100);
+      const err = r.statements.find((x) => x.error);
+      if (err) throw new Error(`${s.slice(0, 160)}: ${err.error}`);
+      rows = r.results[0]?.rows ?? [];
+    }
+    return rows;
+  } finally {
+    await m.closeSession(sessionId);
+  }
+}
 
 async function single(name: Target) {
   const t = targets[name];
@@ -377,6 +473,11 @@ async function single(name: Target) {
       await run(id, 'dc_dst', ['DROP TABLE frueh']);
     }
   });
+
+  if (d !== 'mssql') {
+    const zoneStep = 'Zeitstempel bei verschiedenen Zeitzonen: nur echte Unterschiede, das Skript trifft den Zeitpunkt';
+    await step(zoneStep, () => timeZones(name, id));
+  }
 
   await step('ganzes Schema: je Tabelle gezählt, Tabelle ohne Schlüssel mit Hinweis, Tabellen nur auf einer Seite', async () => {
     const r = await compareAll({ source: { connectionId: id, database: 'dc_src', schema: SCHEMA[d] }, target: { connectionId: id, database: 'dc_dst', schema: SCHEMA[d] } });

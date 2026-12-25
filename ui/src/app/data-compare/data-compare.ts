@@ -246,6 +246,8 @@ export class DataCompare {
       '-- vor dem Ausführen prüfen; im Ziel ausführen, am besten in einer Transaktion',
       ...r.warnings.map((w) => `-- Hinweis: ${commentText(w)}`),
     ];
+    const changes = del.length + upd.length + ins.length > 0;
+    if (changes && r.scriptBefore.length) lines.push('', ...r.scriptBefore);
     if (del.length) {
       lines.push('', `-- Löschen: ${del.length} Zeile(n), die es nur im Ziel gibt${this.includeDeletes() ? '' : ' – auskommentiert, „Löschungen aktivieren“ schaltet sie ein'}`);
       // auskommentiert: jede Zeile einzeln – ein Schlüsselwert mit Zeilenumbruch machte sonst den Rest zu lebendigem SQL
@@ -253,7 +255,8 @@ export class DataCompare {
     }
     if (upd.length) lines.push('', `-- Ändern: ${upd.length} Zeile(n)`, ...upd);
     if (ins.length) lines.push('', `-- Einfügen: ${ins.length} Zeile(n), die im Ziel fehlen`, ...r.insertBefore, ...ins, ...r.insertAfter);
-    if (!del.length && !upd.length && !ins.length) lines.push('', '-- keine Unterschiede');
+    if (changes && r.scriptAfter.length) lines.push('', ...r.scriptAfter);
+    if (!changes) lines.push('', '-- keine Unterschiede');
     return lines.join('\n') + '\n';
   });
 

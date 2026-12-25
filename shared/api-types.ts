@@ -419,6 +419,9 @@ export interface DataCompareResult {
   /** vor bzw. nach den Einfügungen (SQL Server IDENTITY_INSERT, PostgreSQL Sequenz nachziehen) */
   insertBefore: string[];
   insertAfter: string[];
+  /** vor bzw. nach allen Anweisungen (Zeitzone der Sitzung für TIMESTAMP bzw. timestamptz) */
+  scriptBefore: string[];
+  scriptAfter: string[];
   warnings: string[];
   durationMs: number;
 }

@@ -92,6 +92,8 @@ async function scan(
         offset: 0,
         sort: [],
         where: where?.trim() || undefined,
+        // Zeitstempel beider Seiten in UTC (wie der Dump), sonst hinge der Vergleich an den Zeitzonen der Sitzungen
+        utc: true,
       },
       {
         begin: async (cols) => onBegin(cols),
@@ -285,6 +287,21 @@ async function readTarget(
   return { seen, tCols, tPos };
 }
 
+/**
+ * Das Skript nennt Zeitpunkte in UTC (siehe scan): schreibt es in eine Spalte, die nach der Zeitzone der Sitzung rechnet
+ * (MySQL TIMESTAMP, PostgreSQL timestamptz), läuft es in UTC. Danach gilt wieder die Vorgabe.
+ */
+function utcSession(p: Plan): { before: string[]; after: string[] } {
+  const zoned = (type: RegExp) => [...p.cmp, ...p.common].some((x) => type.test(x.dst.dataType));
+  if (p.dst.dialect === 'mysql' && zoned(/^timestamp\b/i)) {
+    return { before: ["SET time_zone = '+00:00';"], after: ['SET time_zone = DEFAULT;'] };
+  }
+  if (p.dst.dialect === 'postgres' && zoned(/timestamptz|timestamp(\(\d+\))? with time zone/i)) {
+    return { before: ["SET TIME ZONE 'UTC';"], after: ['RESET TIME ZONE;'] };
+  }
+  return { before: [], after: [] };
+}
+
 /** Anweisungen im Ziel; Werte der Quelle in die Typen des Ziels übersetzt */
 function statements(p: Plan, sCols: ResultColumn[], tCols: ResultColumn[]) {
   const dd = p.dst.dialect;
@@ -453,6 +470,7 @@ export async function compareData(
   progress.phase = 'Skript erstellen';
 
   const st = statements(p, sCols, tCols);
+  const session = utcSession(p);
   const show = (r: ExportCell[], pos: number[]): Cell[] => pos.map((i) => normalizeCell(r[i]));
   const rows: (DataDiffRow & { k: (string | null)[] })[] = [];
   const warnings = [...p.warnings];
@@ -506,6 +524,8 @@ export async function compareData(
     limit: keep,
     insertBefore: counts.onlySource ? st.insertBefore : [],
     insertAfter: counts.onlySource ? st.insertAfter : [],
+    scriptBefore: session.before,
+    scriptAfter: session.after,
     warnings,
     durationMs: Math.round(performance.now() - t0),
   };
@@ -875,10 +895,16 @@ export async function writeDataScript(
       // MySQL: Fremdschlüssel während des Abgleichs nicht prüfen (Reihenfolge und Kreise egal); eine Transaktion, weil das
       // Einspielen bei MySQL sonst jede Zeile einzeln festschreibt (langsam, und ein Fehler hinterließe einen halben Abgleich)
       if (dialect === 'mysql' && list.length > 1) await put('\nSET FOREIGN_KEY_CHECKS = 0;\n');
-      if (dialect === 'mysql' && any) await put('\nSTART TRANSACTION;\n');
       // SQL Server: GO trennt die Abschnitte (und alle GO_EVERY Anweisungen in den Zwischendateien) – ohne GO läse das
       // Einspielen die ganze Datei als einen Batch
       const go = dialect === 'mssql' ? 'GO\n' : '';
+      // Zeitzone der Sitzung, sobald eine Tabelle mit Anweisungen sie braucht
+      const session = done
+        .filter((x) => x.plan && x.inserts + x.updates + x.deletes)
+        .map((x) => utcSession(x.plan!))
+        .find((s) => s.before.length);
+      if (session) await put('\n' + session.before.join('\n') + '\n');
+      if (dialect === 'mysql' && any) await put('\nSTART TRANSACTION;\n');
       for (const x of [...order].reverse()) {
         if (!x.del) continue;
         if (cancelled()) throw new Error(ABORTED);
@@ -904,6 +930,7 @@ export async function writeDataScript(
         }
       }
       if (dialect === 'mysql' && any) await put('\nCOMMIT;\n');
+      if (session) await put('\n' + session.after.join('\n') + '\n');
       if (dialect === 'mysql' && list.length > 1) await put('\nSET FOREIGN_KEY_CHECKS = 1;\n');
       if (!any) await put('\n-- keine Unterschiede\n');
       await new Promise<void>((resolve, reject) => out.end((e?: Error | null) => (e ? reject(e) : resolve())));

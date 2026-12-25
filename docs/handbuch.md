@@ -296,7 +296,9 @@ Rechtsklick im Baum:
   `rowversion`, CHECK-Einschränkungen, Fremdschlüssel samt `ON DELETE`/`ON UPDATE`, Indizes im Wortlaut des Servers (Teilindizes,
   Ausdrücke, FULLTEXT, INCLUDE, Präfixlängen), MySQL `ON UPDATE CURRENT_TIMESTAMP`, Zeichensatz und Kollation der Tabellen,
   PostgreSQL ENUM- und DOMAIN-Typen sowie SQL-Server-Aliastypen, materialisierte Sichten. Zeitstempel werden in UTC gelesen und
-  geschrieben, damit sie nicht von der Zeitzone der Server abhängen. *Vorher löschen* löscht nur die Objekte des Dumps, ohne
+  geschrieben, damit sie nicht von der Zeitzone der Server abhängen. Ein `datetimeoffset` aus SQL Server wird für MySQL und MariaDB
+  auf UTC umgerechnet; der ursprüngliche Offset geht dabei verloren.
+  *Vorher löschen* löscht nur die Objekte des Dumps, ohne
   `CASCADE`: hängt im Ziel etwas anderes daran (eine View, ein Fremdschlüssel einer fremden Tabelle), scheitert das Löschen mit
   Fehler, statt dass es still verschwindet. Partitionierte, versionierte und Fremdtabellen kommen als normale Tabellen (mit
   Hinweis); Sequenzen sind nicht dabei, ein Standardwert, der eine braucht, fällt mit Hinweis weg.

@@ -158,7 +158,26 @@ test('F110: Zeitpunkt mit Zone – MySQL ohne Zone, SQL Server mit +hh:mm, Postg
   assert.equal(valueConverter('mssql', 'datetime2(3)', 'timestamp', false)('2024-06-01 10:00:00.123'), "N'2024-06-01T10:00:00.123'");
   assert.equal(valueConverter('mssql', 'date', 'date', false)('2024-06-01'), "N'2024-06-01'");
   assert.equal(valueConverter('postgres', 'timestamptz', 'timestamp with time zone', false)(v), `'${v}'`);
-  assert.equal(valueConverter('mysql', 'datetime(6)', 'timestamp with time zone', false)('2024-06-01 12:00:00+02:00'), "'2024-06-01 12:00:00'");
+  assert.equal(valueConverter('mysql', 'datetime(6)', 'timestamp with time zone', false)('2024-06-01 12:00:00+02:00'), "'2024-06-01 10:00:00'");
+});
+
+// Review 25.12.2026, #152
+test('Zeitpunkt mit Offset nach MySQL: auf UTC umgerechnet, Nachkommastellen und Jahr bleiben', () => {
+  const my = valueConverter('mysql', 'datetime(6)', 'datetimeoffset(7)', false);
+  assert.equal(my('2024-06-01 10:00:00.1234567 +02:00'), "'2024-06-01 08:00:00.1234567'");
+  assert.equal(my('2024-06-01 10:00:00.0000001 -05:30'), "'2024-06-01 15:30:00.0000001'");
+  // über Mitternacht zurück und vor, über Monats- und Jahreswechsel
+  assert.equal(my('2024-03-01 00:30:00 +02:00'), "'2024-02-29 22:30:00'");
+  assert.equal(my('2024-01-01 00:00:00.999 +00:45'), "'2023-12-31 23:15:00.999'");
+  assert.equal(my('2024-12-31 23:00:00 -02:00'), "'2025-01-01 01:00:00'");
+  // Jahre vor 1000 bleiben vierstellig und werden nicht als 19xx gelesen
+  assert.equal(my('0099-01-01 00:00:00 +01:00'), "'0098-12-31 23:00:00'");
+  assert.equal(my('0999-12-31 23:59:59 -00:01'), "'1000-01-01 00:00:59'");
+  // SQL Server behält den Offset
+  assert.equal(
+    valueConverter('mssql', 'datetimeoffset(7)', 'datetimeoffset(7)', false)('2024-06-01 10:00:00.1234567 +02:00'),
+    "N'2024-06-01T10:00:00.1234567+02:00'",
+  );
 });
 
 test('F115/F116/F031: Indizes – Wortlaut im selben Typ, Teilindex/Ausdruck nur mit Hinweis, NULL in SQL Server', () => {

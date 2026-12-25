@@ -830,6 +830,22 @@ class InsertSink implements RowSink {
   }
 }
 
+/**
+ * Zeitpunkt mit Offset ('JJJJ-MM-TT hh:mm:ss[.n] +hh:mm') als UTC ohne Zone. Die Nachkommastellen bleiben als Text stehen
+ * (Date kennt nur Millisekunden). null = kein solcher Wert.
+ */
+function utcText(v: string): string | null {
+  const m = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)(\.\d+)? ?([+-])(\d\d)(?::?(\d\d))?(?::(\d\d))?$/.exec(v);
+  if (!m) return null;
+  const [, y, mo, d, h, mi, s, fraction = '', sign, oh, om = '0', os = '0'] = m;
+  // setUTCFullYear statt Date.UTC: das deutete Jahre unter 100 als 19xx
+  const t = new Date(0);
+  t.setUTCFullYear(Number(y), Number(mo) - 1, Number(d));
+  t.setUTCHours(Number(h), Number(mi), Number(s));
+  const offset = (Number(oh) * 3600 + Number(om) * 60 + Number(os)) * 1000;
+  return new Date(t.getTime() - (sign === '-' ? -offset : offset)).toISOString().slice(0, 19).replace('T', ' ') + fraction;
+}
+
 /** Wert als SQL-Literal im Ziel (auch für das Abgleich-Skript des Datenvergleichs) */
 export function valueConverter(dst: Dialect, dstType: string, srcType: string, numeric: boolean): (v: ExportCell) => string {
   const ty = dstType.toLowerCase();
@@ -837,7 +853,7 @@ export function valueConverter(dst: Dialect, dstType: string, srcType: string, n
   const bool = /^(boolean|bool|bit)$/.test(ty);
   const pgArray = dst === 'postgres' && ty.endsWith('[]');
   const srcArray = dst !== 'postgres' && srcType.trim().endsWith('[]');
-  // Zeitpunkt mit Zone: die Quelle liefert ihn in UTC (PostgreSQL mit +00, SQL Server ohne Zone)
+  // Zeitpunkt mit Zone: PostgreSQL liefert ihn in UTC (+00), SQL Server mit dem gespeicherten Offset
   const zoned = /datetimeoffset|timestamptz|timestamp(\(\d+\))? with time zone/i.test(srcType);
   // SQL Server: 'JJJJ-MM-TT hh:mm:ss' liest ein Login mit DATEFORMAT dmy als Jahr-Tag-Monat – mit T ist es sprachneutral
   const mssqlDate = dst === 'mssql' && /date|time/i.test(ty);
@@ -864,7 +880,9 @@ export function valueConverter(dst: Dialect, dstType: string, srcType: string, n
     if (srcArray && typeof v === 'string' && v.startsWith('{')) return literal(dst, JSON.stringify(pgArrayToJson(v)));
     if (typeof v === 'boolean') return dst === 'postgres' ? String(v) : v ? '1' : '0';
     if (zoned && typeof v === 'string' && dst !== 'postgres') {
-      // MySQL kennt keine Zone im Literal (der Dump liest und schreibt in UTC); SQL Server will +hh:mm (und T, s. u.)
+      // MySQL kennt keine Zone im Literal (der Dump liest und schreibt in UTC): Offset abziehen; SQL Server will +hh:mm (und T, s. u.)
+      const utc = dst === 'mysql' ? utcText(v) : null;
+      if (utc) return literal(dst, utc);
       const m = /([+-])(\d\d)(:?(\d\d))?$/.exec(v);
       // SQL Server liefert '… +00:00' mit Leerzeichen: das muss weg, 'T' und Leerzeichen vor der Zone zusammen lehnt der Server ab
       if (m) return literal(dst, dst === 'mysql' ? v.slice(0, m.index).trimEnd() : `${v.slice(0, m.index).trimEnd().replace(' ', 'T')}${m[1]}${m[2]}:${m[4] ?? '00'}`);

@@ -188,6 +188,31 @@ async function main() {
     assert.equal(s.state, 'done', s.error);
     await same('mssql', 'postgres', 'copy_ms_pg');
   });
+  // Review 25.12.2026, #152
+  await step('SQL Server datetimeoffset → MySQL und MariaDB: derselbe Zeitpunkt (in UTC)', async () => {
+    await dropDb('mssql', 'copy_dto');
+    await run('mssql', 'master', 'CREATE DATABASE [copy_dto]');
+    await run('mssql', 'copy_dto', 'CREATE TABLE dbo.termine (id int PRIMARY KEY, am datetimeoffset(6) NOT NULL)');
+    await run(
+      'mssql',
+      'copy_dto',
+      "INSERT INTO dbo.termine VALUES (1, '2024-06-01 10:00:00.123456 +02:00'), (2, '2024-12-31 23:30:00 -05:30'), " +
+        "(3, '2024-01-01 00:00:00 +00:00')",
+    );
+    for (const dst of ['mysql', 'mariadb'] as const) {
+      await dropDb(dst, 'copy_dto');
+      const req = request('mssql', dst, 'copy_dto');
+      req.source.database = 'copy_dto';
+      req.source.tables = [{ schema: 'dbo', name: 'termine' }];
+      const s = await copy(req);
+      assert.equal(s.state, 'done', s.error);
+      const all = "SELECT GROUP_CONCAT(DATE_FORMAT(am, '%Y-%m-%d %H:%i:%s.%f') ORDER BY id SEPARATOR '|') FROM termine";
+      const got = await run(dst, 'copy_dto', all);
+      assert.equal(got, '2024-06-01 08:00:00.123456|2025-01-01 05:00:00.000000|2024-01-01 00:00:00.000000', dst);
+      await dropDb(dst, 'copy_dto');
+    }
+    await dropDb('mssql', 'copy_dto');
+  });
 
   console.log('\nSchutz, Fehler, Abbrechen');
   await step('Quelle = Ziel: abgelehnt (gleiche Verbindung)', async () => {

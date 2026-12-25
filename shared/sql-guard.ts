@@ -114,6 +114,11 @@ const START_WORDS = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'D
  * WHEN MATCHED THEN UPDATE, GRANT UPDATE, BEFORE INSERT OR UPDATE, INSTEAD OF DELETE
  */
 const NOT_STATEMENT_BEFORE = new Set(['ON', 'FOR', 'OF', 'INSTEAD', 'AFTER', 'BEFORE', 'KEY', 'DO', 'THEN', 'GRANT', 'REVOKE', 'OR', ',']);
+/**
+ * „ON“ zählt davor nur mit dieser Fortsetzung (ON UPDATE CASCADE, ON DELETE SET NULL): Zeilen wie „SET NOCOUNT ON“ enden
+ * auch auf ON, und ohne „;“ folgt darunter die nächste Anweisung. PostgreSQL-Regeln kennen dazu „ON UPDATE TO …“.
+ */
+const AFTER_ON_CLAUSE = new Set(['CASCADE', 'RESTRICT', 'NO', 'SET', 'CURRENT_TIMESTAMP', 'NOW', 'LOCALTIME', 'LOCALTIMESTAMP']);
 
 /**
  * Anweisungen, vor deren Ausführung nachgefragt werden soll. Rückgabe: Beschreibungen, leer = unbedenklich.
@@ -138,7 +143,10 @@ export function riskyStatements(statements: string[], dialect: Dialect): string[
       const { t, depth: d } = tokens[k];
       if (d !== 0 || !START_WORDS.has(t)) continue;
       const prev = tokens[k - 1]?.t ?? '';
-      if ((t === 'UPDATE' || t === 'DELETE') && NOT_STATEMENT_BEFORE.has(prev)) continue;
+      if ((t === 'UPDATE' || t === 'DELETE') && NOT_STATEMENT_BEFORE.has(prev)) {
+        const next = tokens[k + 1]?.t ?? '';
+        if (prev !== 'ON' || AFTER_ON_CLAUSE.has(next) || (next === 'TO' && dialect === 'postgres')) continue;
+      }
       // TRUNCATE(x, d) ist bei MySQL eine Funktion
       if (t === 'TRUNCATE' && tokens[k + 1]?.t === '(') continue;
       starts.push({ kw: t, at: k });

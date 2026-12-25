@@ -183,6 +183,25 @@ test('riskyStatements: DELETE/UPDATE ohne WHERE, DROP, TRUNCATE – je Dialekt, 
   assert.deepEqual(riskyStatements(['DELETE FROM a', 'DROP TABLE b', 'SELECT 1'], 'mysql'), ['DELETE ohne WHERE: DELETE FROM a', 'DROP: DROP TABLE b']);
 });
 
+// Review 25.12.2026, #318
+test('riskyStatements: eine Zeile, die auf ON endet (SET NOCOUNT ON), verdeckt das DELETE bzw. UPDATE darunter nicht', () => {
+  const batches = ['SET NOCOUNT ON\nDELETE FROM t', 'SET XACT_ABORT ON\r\nUPDATE t SET a = 1', 'SET IDENTITY_INSERT t ON\nDELETE FROM t'];
+  for (const sql of batches) {
+    assert.equal(riskyStatements([sql], 'mssql').length, 1, sql);
+  }
+  const clauses: [string, Dialect][] = [
+    ['CREATE TABLE b (k int REFERENCES a (id) ON DELETE CASCADE ON UPDATE NO ACTION)', 'mssql'],
+    ['ALTER TABLE b ADD FOREIGN KEY (k) REFERENCES a (id) ON DELETE SET NULL ON UPDATE SET DEFAULT', 'mssql'],
+    ['ALTER TABLE b ADD FOREIGN KEY (k) REFERENCES a (id) ON DELETE RESTRICT ON UPDATE CASCADE', 'mysql'],
+    ['ALTER TABLE t ADD c timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP', 'mysql'],
+    ['ALTER TABLE t ADD c timestamp ON UPDATE NOW()', 'mysql'],
+    ['ALTER TABLE t ADD d datetime ON UPDATE LOCALTIME, ADD e datetime ON UPDATE LOCALTIMESTAMP', 'mysql'],
+    ['CREATE RULE r AS ON DELETE TO t DO INSTEAD NOTHING', 'postgres'],
+    ['CREATE RULE r AS ON UPDATE TO t DO ALSO NOTIFY t', 'postgres'],
+  ];
+  for (const [sql, dialect] of clauses) assert.deepEqual(riskyStatements([sql], dialect), [], sql);
+});
+
 test('batchHasSeveralStatements: nur SQL Server, Kommentare und Zeichenketten zählen nicht', () => {
   assert.equal(batchHasSeveralStatements('SELECT 1\nDELETE FROM t', 'mysql'), false);
   assert.equal(batchHasSeveralStatements('SELECT 1\nDELETE FROM t', 'postgres'), false);

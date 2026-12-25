@@ -174,7 +174,10 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
   In der Tabellenansicht wahlweise alle Zeilen mit aktuellem Filter/Sortierung (wird gestreamt, auch große Tabellen, lässt sich
   abbrechen) oder nur die Seite; bei Abfragen das geladene Ergebnis oder die markierten Zeilen. Ist das Ergebnis abgeschnitten (oder sind
   Binärwerte gekürzt), bietet der Dialog *alle Zeilen* an: Die Anweisung läuft dafür im Tab noch einmal und geht als Stream in die Datei
-  (nur lesende Anweisungen, der Export lässt sich abbrechen und steht im Verlauf). Excel bekommt echte Zahlen und Datumswerte (ab 1900;
+  (nur lesende Anweisungen, der Export lässt sich abbrechen und steht im Verlauf).
+  Gekürzt wird nur in der Anzeige: Export aller Zeilen, Dump, Kopie, Teilmenge und das Abgleich-Skript enthalten Texte und Binärwerte
+  immer vollständig.
+  Excel bekommt echte Zahlen und Datumswerte (ab 1900;
   ungültige wie `0000-00-00` bleiben Text), Kopfzeile fixiert mit Filter; Zellen über 32 767 Zeichen werden gekürzt und gemeldet, mehr
   als 1 048 575 Zeilen lehnt der Dialog vorab ab. Geschrieben wird in eine Nachbardatei `….part`, die erst am Ende die gewählte Datei
   ersetzt – bei Fehler oder Abbruch bleibt eine vorhandene Datei, wie sie war; ist sie gesperrt (z. B. in Excel offen), sagt der Export
@@ -384,7 +387,8 @@ OwlynDB das Ziel und merkt sich je Zeile nur Schlüssel und Prüfsumme. Dann lie
 Nur wenn es Unterschiede gibt, liest es das Ziel ein zweites Mal für die bisherigen Werte. 100 000 Zeilen dauern unter einer
 Sekunde. Das Ziel darf bis 5 Mio. Zeilen haben; Liste und Skript zeigen je Art die ersten 5000 Unterschiede, gezählt wird alles.
 Über Datenbanktypen hinweg werden die Werte vereinheitlicht: 1.50 = 1.5, Boolean = 0/1, Datum ohne 00:00:00, UUID klein, JSON mit
-sortierten Schlüsseln.
+sortierten Schlüsseln. Verglichen werden immer die ganzen Werte; in der Liste sind Texte über 1 MiB nur gekürzt angezeigt, das Skript
+enthält sie ganz.
 
 **Skript als Datei** (Knopf am Skript): vergleicht noch einmal und schreibt das ganze Abgleich-Skript ohne Obergrenze direkt in eine
 Datei – die Unterschiede bleiben dabei nicht im Speicher. UPDATE setzt hier alle verglichenen Spalten. Danach *Im Ziel einspielen …*:

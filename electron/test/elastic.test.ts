@@ -11,7 +11,7 @@ import path from 'node:path';
 import type { ConnectionInput, ConnectionOptions, TableDataRequest } from '../../shared/api-types';
 import { esReadOnlyViolation, isConsoleRequest, kibanaToJson, parseRequest, splitEs } from '../../shared/es-console';
 import { ConnectionStore } from '../connection-store';
-import type { DriverConfig } from '../drivers/common';
+import { TEXT_LIMIT, type DriverConfig } from '../drivers/common';
 import { consoleResultSets, ElasticDriver, EsClient, flattenMapping, parseJson, sourceValue } from '../drivers/elasticsearch';
 import { Manager } from '../manager';
 import { assertTestContainers } from './guard';
@@ -663,6 +663,23 @@ async function server(t: Target) {
       // ein Point-in-Time je Richtung (die Seiten nahe am Ende laufen von hinten), nicht einer je Aufruf
       const during = await openContexts(admin);
       assert.ok(during - before <= 2, `offene Kontexte: ${during - before}`);
+    });
+
+    // Review 25.12.2026, #72
+    await step('Zeichenkette über 1 MiB: Export der Tabelle und des SQL-Ergebnisses vollständig', async () => {
+      const full = 'a'.repeat(TEXT_LIMIT) + 'ENDE-7';
+      await admin.json('PUT', 'lange_texte', { mappings: { properties: { msg: { type: 'text' } } } });
+      try {
+        await admin.json('PUT', 'lange_texte/_doc/1?refresh=true', { msg: full });
+        const got: string[] = [];
+        const sink = (at: number) => ({ begin: async () => undefined, rows: async (b: unknown[][]) => void got.push(...b.map((r) => String(r[at]))) });
+        await d.streamTable(req('lange_texte'), sink(1));
+        await s.streamResult({ sql: 'SELECT msg FROM lange_texte', offset: 0 }, 0, sink(0));
+        assert.deepEqual(got.map((v) => v.length), [full.length, full.length]);
+        assert.ok(got.every((v) => v === full));
+      } finally {
+        await admin.json('DELETE', 'lange_texte');
+      }
     });
 
     await step('Nur lesen: schreibende Anfrage – nichts läuft, auch nicht die Anfrage davor', async () => {

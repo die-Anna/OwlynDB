@@ -780,7 +780,8 @@ export class MssqlDriver implements MetaDriver {
           chain.catch(fail);
         });
         r.on('row', (row: unknown[]) => {
-          const cells = row.map((v, i) => (v instanceof Uint8Array ? Buffer.from(v) : (conv[i] ?? normalizeCell)(v)));
+          // Texte unverändert: die Umwandler der Anzeige kürzen sie
+          const cells = row.map((v, i) => (v instanceof Uint8Array ? Buffer.from(v) : typeof v === 'string' ? v : (conv[i] ?? normalizeCell)(v)));
           batch.push(cells);
           bytes += rowBytes(cells);
           if (batch.length < STREAM_BATCH && bytes < STREAM_BYTES) return;
@@ -1256,7 +1257,7 @@ class MssqlSession extends BaseSession {
         const cols = columnsOf(meta);
         conv = cols.map((c) => {
           const f = cellFor(c.typeName);
-          return (v: unknown) => (v instanceof Uint8Array ? Buffer.from(v) : f(v));
+          return (v: unknown) => (v instanceof Uint8Array ? Buffer.from(v) : typeof v === 'string' ? v : f(v));
         });
         out.begin(cols);
       },

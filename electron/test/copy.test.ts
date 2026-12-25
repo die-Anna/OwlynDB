@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ConnectionInput, CopyRequest, Dialect, JobStatus } from '../../shared/api-types';
 import { ConnectionStore } from '../connection-store';
+import { TEXT_LIMIT } from '../drivers/common';
 import { Manager } from '../manager';
 import { assertTestContainers } from './guard';
 
@@ -128,6 +129,27 @@ async function same(src: Target, dst: Target, db: string) {
   );
 }
 
+/** Tabelle mit einem Text knapp über der Anzeigegrenze kopieren: gleiche Länge, gleiches Ende */
+async function longText(t: Target) {
+  const d = targets[t].dialect;
+  const admin = d === 'mysql' ? undefined : d === 'postgres' ? 'postgres' : 'master';
+  const type = d === 'mysql' ? 'longtext' : d === 'postgres' ? 'text' : 'nvarchar(max)';
+  const fill = d === 'mssql' ? `REPLICATE(CAST(N'a' AS nvarchar(max)), ${TEXT_LIMIT}) + N'ENDE-7'` : `CONCAT(REPEAT('a', ${TEXT_LIMIT}), 'ENDE-7')`;
+  for (const db of ['copy_lang_src', 'copy_lang_dst']) await dropDb(t, db);
+  await run(t, admin, 'CREATE DATABASE copy_lang_src');
+  await run(t, 'copy_lang_src', `CREATE TABLE lang (id int PRIMARY KEY, t ${type})`);
+  await run(t, 'copy_lang_src', `INSERT INTO lang VALUES (1, ${fill})`);
+  const req = request(t, t, 'copy_lang_dst');
+  req.source.database = 'copy_lang_src';
+  req.source.tables = [{ schema: targets[t].schema, name: 'lang' }];
+  const s = await copy(req);
+  assert.equal(s.state, 'done', s.error);
+  const length = d === 'mssql' ? 'LEN' : d === 'mysql' ? 'CHAR_LENGTH' : 'length';
+  assert.equal(await num(t, 'copy_lang_dst', `SELECT ${length}(t) FROM ${table(t, 'lang')}`), TEXT_LIMIT + 6);
+  assert.equal(await run(t, 'copy_lang_dst', `SELECT RIGHT(t, 6) FROM ${table(t, 'lang')}`), 'ENDE-7');
+  for (const db of ['copy_lang_src', 'copy_lang_dst']) await dropDb(t, db);
+}
+
 async function main() {
   const all = Object.keys(targets) as Target[];
   assertTestContainers(all.map((t) => ({ name: t, host: '127.0.0.1', port: targets[t].port })));
@@ -213,6 +235,12 @@ async function main() {
     const copied = await num('mariadb', 'copy_big', 'SELECT COUNT(*) FROM gross');
     assert.ok(copied < 300_000, `${copied} Zeilen im Ziel`);
   });
+
+  console.log('\nLange Texte');
+  // Review 25.12.2026, #72
+  for (const t of ['mysql', 'postgres', 'mssql'] as Target[]) {
+    await step(`${t}: Text über 1 MiB kommt bei Kopie, Export der Tabelle und „alle Zeilen“ vollständig an`, () => longText(t));
+  }
 
   await m.shutdown();
   console.log(failed ? `\n${failed} Fehler` : '\nalles ok');

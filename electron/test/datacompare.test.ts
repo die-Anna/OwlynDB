@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { DataCompareAllRequest, DataCompareAllResult, DataCompareRequest, DataCompareResult, DataCompareSide, JobStatus, SqlDialect } from '../../shared/api-types';
 import { ConnectionStore } from '../connection-store';
+import { TEXT_LIMIT } from '../drivers/common';
 import { Manager } from '../manager';
 import { assertTestContainers } from './guard';
 
@@ -324,6 +325,32 @@ async function single(name: Target) {
     // die Schema-Schritte danach erwarten die ursprünglichen Tabellen
     await run(id, 'dc_src', ['DROP TABLE nl', 'DROP TABLE um']);
     await run(id, 'dc_dst', ['DROP TABLE nl', 'DROP TABLE um']);
+  });
+
+  // Review 25.12.2026, #72
+  await step('Texte, die sich erst hinter 1 MiB unterscheiden: erkannt, Skript und Skript-Datei schreiben sie ganz', async () => {
+    const type = d === 'mysql' ? 'longtext' : d === 'postgres' ? 'text' : 'nvarchar(max)';
+    const fill = (end: string) => (d === 'mssql' ? `REPLICATE(CAST(N'a' AS nvarchar(max)), ${TEXT_LIMIT}) + N'${end}'` : `CONCAT(REPEAT('a', ${TEXT_LIMIT}), '${end}')`);
+    const mk = `CREATE TABLE lang (id int PRIMARY KEY, t ${type})`;
+    await run(id, 'dc_src', [mk, `INSERT INTO lang VALUES (1, ${fill('ENDE-neu')})`]);
+    await run(id, 'dc_dst', [mk, `INSERT INTO lang VALUES (1, ${fill('ENDE-alt')})`]);
+    try {
+      const req = { source: side('dc_src', 'lang'), target: side('dc_dst', 'lang') };
+      const r = await compare(req);
+      assert.equal(summary(r), '+0 -0 ≠1 =0');
+      // angezeigt wird gekürzt, das Skript hat den ganzen Wert
+      assert.match(String(r.rows[0].source![1]), /… \(\d+ Zeichen\)$/);
+      assert.ok(r.rows[0].sql.includes('aENDE-neu'), 'Ende fehlt im Skript');
+      saveAs = path.join(dir, `${name}-lang.sql`);
+      await job((await m.startDataCompareScript({ table: req, includeDeletes: true }))!);
+      assert.ok(readFileSync(saveAs, 'utf8').includes('aENDE-neu'), 'Ende fehlt in der Datei');
+      await importFile(id, 'dc_dst', saveAs, d);
+      assert.equal(summary(await compare(req)), '+0 -0 ≠0 =1');
+    } finally {
+      saveAs = '';
+      await run(id, 'dc_src', ['DROP TABLE lang']);
+      await run(id, 'dc_dst', ['DROP TABLE lang']);
+    }
   });
 
   await step('ganzes Schema: je Tabelle gezählt, Tabelle ohne Schlüssel mit Hinweis, Tabellen nur auf einer Seite', async () => {

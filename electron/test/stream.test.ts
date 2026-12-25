@@ -7,6 +7,7 @@ import path from 'node:path';
 import mysql from 'mysql2/promise';
 import type { Dialect, ExportOptions, QueryRun } from '../../shared/api-types';
 import { ConnectionStore } from '../connection-store';
+import { TEXT_LIMIT } from '../drivers/common';
 import { Manager } from '../manager';
 import { assertTestContainers } from './guard';
 
@@ -66,6 +67,19 @@ function csvLines(file: string): string[] {
 
 const csv = (baseName: string, dialect: Dialect): ExportOptions => ({ format: 'csv', baseName, dialect, bom: false, header: true, delimiter: ';' });
 
+/** Text knapp über der Anzeigegrenze: Export der Tabelle und „alle Zeilen“ liefern ihn ganz */
+async function longTextExport(t: Target, id: string, sid: string, object: { database: string; schema: string; name: string }, sql: string) {
+  const dialect = TARGETS[t].dialect;
+  const full = 'a'.repeat(TEXT_LIMIT) + 'ENDE-7';
+  const table = await manager.exportTable({ object: { connectionId: id, kind: 'table', ...object }, limit: 0, offset: 0, sort: [] }, csv(t + '-lang-tabelle', dialect));
+  const query = await manager.exportQuery(sid, { sql, offset: 0 }, 0, csv(t + '-lang-abfrage', dialect));
+  for (const e of [table!, query!]) {
+    const line = csvLines(e.file)[1];
+    assert.equal(line.length, full.length + 2, path.basename(e.file));
+    assert.ok(line === `1;${full}`, path.basename(e.file));
+  }
+}
+
 async function connect(t: Target, readOnly = false): Promise<{ id: string; sid: string }> {
   const c = TARGETS[t];
   const saved = await store.save({
@@ -84,7 +98,7 @@ async function connect(t: Target, readOnly = false): Promise<{ id: string; sid: 
 
 async function mysqlTests(t: 'mysql' | 'mariadb') {
   console.log(`\n${t}`);
-  const { sid } = await connect(t);
+  const { id, sid } = await connect(t);
   await run(sid, [
     'DROP DATABASE IF EXISTS stream_test',
     'CREATE DATABASE stream_test',
@@ -168,6 +182,13 @@ async function mysqlTests(t: 'mysql' | 'mariadb') {
     assert.ok(lines[1].includes('AB'.repeat(1500)), 'Binärwert vollständig');
   });
 
+  // Review 25.12.2026, #72
+  await step('Text über 1 MiB: Anzeige gekürzt, Export vollständig', async () => {
+    await run(sid, ['CREATE TABLE lang (id INT PRIMARY KEY, t LONGTEXT)', `INSERT INTO lang VALUES (1, CONCAT(REPEAT('a', ${TEXT_LIMIT}), 'ENDE-7'))`]);
+    assert.match(String((await run(sid, 'SELECT t FROM lang')).results[0].rows[0][0]), /… \(\d+ Zeichen\)$/);
+    await longTextExport(t, id, sid, { database: 'stream_test', schema: '', name: 'lang' }, 'SELECT id, t FROM lang');
+  });
+
   await step('Export: nur lesende Anweisungen werden erneut ausgeführt', async () => {
     await assert.rejects(manager.exportQuery(sid, { sql: 'INSERT INTO w VALUES (9)', offset: 0 }, 0, csv('x', 'mysql')), /nur lesen/);
     await assert.rejects(manager.exportQuery(sid, { sql: 'CALL many()', offset: 0 }, 0, csv('x', 'mysql')), /nur lesen/);
@@ -201,7 +222,7 @@ async function mysqlTests(t: 'mysql' | 'mariadb') {
 
 async function postgresTests() {
   console.log('\npostgres');
-  const { sid } = await connect('postgres');
+  const { id, sid } = await connect('postgres');
 
   await step('riesiges Ergebnis (10⁸ Zeilen): Cursor holt nur max. Zeilen + 1', async () => {
     const r = await run(sid, 'SELECT generate_series(1, 100000000) AS g');
@@ -259,6 +280,16 @@ async function postgresTests() {
     assert.ok(lines[1].toUpperCase().includes('AB'.repeat(1500)), 'bytea vollständig');
   });
 
+  // Review 25.12.2026, #72
+  await step('Text über 1 MiB: Export vollständig', async () => {
+    await run(sid, ['DROP TABLE IF EXISTS public.stream_lang', 'CREATE TABLE public.stream_lang (id int PRIMARY KEY, t text)', `INSERT INTO public.stream_lang VALUES (1, repeat('a', ${TEXT_LIMIT}) || 'ENDE-7')`]);
+    try {
+      await longTextExport('postgres', id, sid, { database: 'postgres', schema: 'public', name: 'stream_lang' }, 'SELECT id, t FROM public.stream_lang');
+    } finally {
+      await run(sid, 'DROP TABLE public.stream_lang');
+    }
+  });
+
   await step('Abbrechen während einer Abfrage, danach geht es weiter', async () => {
     const pending = manager.runQuery(sid, [{ sql: 'SELECT pg_sleep(20)', offset: 0 }], 10);
     await sleep(400);
@@ -284,7 +315,7 @@ const BIG = 'SELECT TOP (3000000) a.object_id AS a, b.object_id AS b FROM sys.al
 
 async function mssqlTests() {
   console.log('\nmssql');
-  const { sid } = await connect('mssql');
+  const { id, sid } = await connect('mssql');
 
   await step('einzelne lesende Abfrage: Abbruch nach max. Zeilen + 1', async () => {
     const r = await run(sid, BIG);
@@ -369,6 +400,16 @@ async function mssqlTests() {
     const e = (await manager.exportQuery(sid, { sql, offset: 0 }, 0, csv('mssql-bin', 'mssql')))!;
     assert.equal(e.rows, 3);
     assert.ok(csvLines(e.file)[1].includes('41'.repeat(2000)));
+  });
+
+  // Review 25.12.2026, #72
+  await step('Text über 1 MiB: Export vollständig', async () => {
+    await run(sid, ['DROP TABLE IF EXISTS tempdb.dbo.stream_lang', 'CREATE TABLE tempdb.dbo.stream_lang (id int PRIMARY KEY, t nvarchar(max))', `INSERT INTO tempdb.dbo.stream_lang VALUES (1, REPLICATE(CAST(N'a' AS nvarchar(max)), ${TEXT_LIMIT}) + N'ENDE-7')`]);
+    try {
+      await longTextExport('mssql', id, sid, { database: 'tempdb', schema: 'dbo', name: 'stream_lang' }, 'SELECT id, t FROM tempdb.dbo.stream_lang');
+    } finally {
+      await run(sid, 'DROP TABLE tempdb.dbo.stream_lang');
+    }
   });
 
   await step('Abbrechen während einer Abfrage, danach geht es weiter', async () => {

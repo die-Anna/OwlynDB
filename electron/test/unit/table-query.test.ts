@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ColumnInfo, TableDataRequest } from '../../../shared/api-types';
-import { buildTableQuery, escapeLike, normalizeCell, TEXT_LIMIT } from '../../drivers/common';
+import { buildTableQuery, escapeLike, exportCell, normalizeCell, TEXT_LIMIT } from '../../drivers/common';
+import { esCell, esExportCell } from '../../drivers/elasticsearch';
 import { isUseStatement, mysqlDialect } from '../../drivers/mysql';
 
 const col = (name: string, dataType: string): ColumnInfo => ({ name, dataType, nullable: true, defaultValue: null, primaryKey: false, autoIncrement: false });
@@ -54,6 +55,16 @@ test('F047: riesige Texte werden für die Anzeige gekürzt und markiert', () => 
   assert.ok(v.length < big.length && v.length < TEXT_LIMIT + 100, String(v.length));
   assert.match(v, /… \(\d+ Zeichen\)$/);
   assert.equal(normalizeCell('kurz'), 'kurz');
+});
+
+// Review 25.12.2026, #72
+test('lange Texte: Export, Dump, Kopie und Vergleich bekommen sie vollständig, nur die Anzeige kürzt', () => {
+  const big = 'x'.repeat(TEXT_LIMIT + 1000) + 'ENDE';
+  assert.equal(exportCell(big), big);
+  assert.equal(esExportCell(big), big);
+  assert.ok((esCell(big) as string).length < big.length);
+  assert.equal(exportCell(12n), '12');
+  assert.equal(esExportCell({ a: 1 }), '{"a":1}');
 });
 
 test('F088: USE hinter vielen Blockkommentaren in konstanter Zeit', () => {

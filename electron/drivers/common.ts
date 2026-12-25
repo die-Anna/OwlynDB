@@ -280,9 +280,10 @@ export function withTimeout<T>(p: Promise<T>, ms: number, what = 'Der Vorgang'):
   return Promise.race([p, limit]).finally(() => clearTimeout(timer));
 }
 
-/** Wert für den Export: wie normalizeCell, aber Binärdaten vollständig */
+/** Wert für Export, Dump, Kopie und Vergleich: wie normalizeCell, aber Binärdaten und Texte vollständig */
 export function exportCell(v: unknown): ExportCell {
   if (v instanceof Uint8Array) return Buffer.from(v);
+  if (typeof v === 'string') return v;
   return normalizeCell(v);
 }
 

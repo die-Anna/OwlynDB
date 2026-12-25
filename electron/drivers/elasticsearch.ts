@@ -318,6 +318,11 @@ export function esCell(v: unknown): Cell {
   return normalizeCell(v);
 }
 
+/** Zelle für den Export: Zeichenketten vollständig (die Anzeige kürzt sehr lange) */
+export function esExportCell(v: unknown): Cell {
+  return typeof v === 'string' ? v : esCell(v);
+}
+
 /** alle Schlüssel eines Dokuments flach (Objekte aufgelöst, Listen als ein Wert) */
 function flatKeys(o: unknown, prefix: string, out: Set<string>): void {
   if (o === null || typeof o !== 'object' || Array.isArray(o)) return;
@@ -864,8 +869,8 @@ export class ElasticDriver implements MetaDriver {
     };
   }
 
-  private rowsOf(hits: Hit[], paths: string[], extra: string[], view: boolean): Cell[][] {
-    return hits.map((h) => [esCell(h._id), ...(view ? [esCell(h._index)] : []), ...paths.map((p) => esCell(sourceValue(h._source, p))), ...extra.map((p) => esCell(sourceValue(h._source, p)))]);
+  private rowsOf(hits: Hit[], paths: string[], extra: string[], view: boolean, cell: (v: unknown) => Cell = esCell): Cell[][] {
+    return hits.map((h) => [cell(h._id), ...(view ? [cell(h._index)] : []), ...paths.map((p) => cell(sourceValue(h._source, p))), ...extra.map((p) => cell(sourceValue(h._source, p)))]);
   }
 
   /** Felder in _source, die das Mapping nicht kennt (dynamic: false) – hinten anhängen */
@@ -1122,7 +1127,7 @@ export class ElasticDriver implements MetaDriver {
       let sent = 0;
       while (r.hits.hits.length) {
         if (r._scroll_id) scrollIds.add(r._scroll_id);
-        let batch = this.rowsOf(r.hits.hits, paths, extra, view);
+        let batch = this.rowsOf(r.hits.hits, paths, extra, view, esExportCell);
         if (req.top !== undefined && sent + batch.length > req.top) batch = batch.slice(0, req.top - sent);
         if (sent > 0) for (const k of this.extraKeys(r.hits.hits, [...headed])) missing.add(k);
         await sink.rows(batch);
@@ -1199,7 +1204,7 @@ export class ElasticDriver implements MetaDriver {
     try {
       await sink.begin(sqlColumns(page.columns ?? []));
       for (;;) {
-        if (page.rows.length) await sink.rows(page.rows.map((r) => r.map(esCell)));
+        if (page.rows.length) await sink.rows(page.rows.map((r) => r.map(esExportCell)));
         if (!page.cursor) return;
         page = await this.client.json<SqlPage>('POST', '_sql?format=json', { cursor: page.cursor }, { signal, timeoutMs: 0 });
       }

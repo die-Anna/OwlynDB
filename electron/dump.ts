@@ -50,6 +50,8 @@ export async function writeDump(
   target: string | Writable,
   progress: DumpProgress,
   cancelled: CancelCheck,
+  /** Kopieren: kennt der Zielserver die Sortierung? (beim Dump in eine Datei ist das Ziel unbekannt) */
+  knowsCollation?: (charset: string, collation: string) => Promise<boolean>,
 ): Promise<void> {
   const dst = req.targetDialect;
   const same = src === dst;
@@ -74,6 +76,7 @@ export async function writeDump(
       tables.push({ schema: t.schema, name: t.name, info, toSchema, toName, types, identity, skip });
     };
     for (const t of req.tables) await add(t);
+    if (same && dst === 'mysql' && req.structure && knowsCollation) await dropUnknownCollations(tables, knowsCollation, progress.warnings);
 
     // Teilmenge: Tabellen, auf die verwiesen wird, ergänzen (nur die nötigen Zeilen); dann planen, welche Zeilen mitkommen
     const rules = new Map((req.subset ?? []).map((s) => [tableId(s.schema, s.name), s.rule]));
@@ -474,11 +477,52 @@ function topological<T>(items: T[], deps: (t: T) => T[]): T[] {
   return out;
 }
 
-/** Spaltendefinition für CREATE/ALTER TABLE (Name, Typ, Zähler, NULL, Standardwert, berechneter Ausdruck) */
-export function columnSql(src: Dialect, dst: Dialect, c: ColumnInfo, type: string, warnings: string[], table: string): string {
+/** Sortierungen von Spalten, die der Zielserver nicht kennt: die Spalte bekommt die Vorgabe der Tabelle, mit Hinweis */
+async function dropUnknownCollations(
+  tables: Planned[],
+  knows: (charset: string, collation: string) => Promise<boolean>,
+  warnings: string[],
+): Promise<void> {
+  const known = new Map<string, boolean>();
+  for (const t of tables) {
+    const columns: ColumnInfo[] = [];
+    for (const c of t.info.columns) {
+      const { charset, collation, ...rest } = c;
+      if (!charset || !collation || collation === t.info.collation) {
+        columns.push(c);
+        continue;
+      }
+      if (!known.has(collation)) known.set(collation, await knows(charset, collation));
+      if (known.get(collation)) columns.push(c);
+      else {
+        const where = `${t.name}.${c.name}`;
+        warnings.push(`${where}: Sortierung ${collation} kennt der Zielserver nicht – die Spalte bekommt die Vorgabe der Tabelle.`);
+        columns.push(rest);
+      }
+    }
+    t.info = { ...t.info, columns };
+  }
+}
+
+/**
+ * Spaltendefinition für CREATE/ALTER TABLE (Name, Typ, Sortierung, Zähler, NULL, Standardwert, berechneter Ausdruck).
+ * tableCollation (MySQL): Vorgabe der Zieltabelle – dieselbe Sortierung wird nicht wiederholt.
+ */
+export function columnSql(
+  src: Dialect,
+  dst: Dialect,
+  c: ColumnInfo,
+  type: string,
+  warnings: string[],
+  table: string,
+  tableCollation?: string,
+): string {
   const q = (s: string) => quoteIdent(dst, s);
   const same = src === dst;
   let line = `${q(c.name)} ${type}`;
+  if (same && dst === 'mysql' && c.collation && c.collation !== tableCollation) {
+    line += `${c.charset ? ` CHARACTER SET ${c.charset}` : ''} COLLATE ${c.collation}`;
+  }
   if (same && c.generated !== undefined) {
     // berechnete Spalte: Ausdruck im Wortlaut der Quelle
     if (dst === 'mssql') return `${q(c.name)} AS ${c.generated}${c.stored ? ' PERSISTED' : ''}`;
@@ -583,7 +627,7 @@ export function indexSql(src: Dialect, dst: Dialect, t: { name: string; toName: 
 function createTable(src: Dialect, dst: Dialect, t: Planned, target: string, warnings: string[]): string {
   const q = (s: string) => quoteIdent(dst, s);
   const same = src === dst;
-  const lines = t.info.columns.map((c, i) => '  ' + columnSql(src, dst, c, t.types[i], warnings, t.name));
+  const lines = t.info.columns.map((c, i) => '  ' + columnSql(src, dst, c, t.types[i], warnings, t.name, t.info.collation));
   const pk = t.info.columns.filter((c) => c.primaryKey).map((c) => q(c.name));
   // Reihenfolge der Schlüsselspalten wie im Primärindex
   const pkIndex = t.info.indexes.find((ix) => ix.primary);

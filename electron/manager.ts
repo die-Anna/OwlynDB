@@ -830,8 +830,9 @@ export class Manager implements DbvApi {
             transaction: tx,
             skipUse: true,
           };
+          const knows = td.knowsCollation?.bind(td);
           await Promise.all([
-            writeDump(sd, src.dialect, { ...source, targetDialect: dst.dialect, baseName: '' }, pipe, dp, stop).catch(fail),
+            writeDump(sd, src.dialect, { ...source, targetDialect: dst.dialect, baseName: '' }, pipe, dp, stop, knows).catch(fail),
             runImport(session, dst.dialect, importReq, ip, stop, pipe).catch(fail),
           ]);
           if (failure !== undefined) throw failure;

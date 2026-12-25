@@ -161,6 +161,8 @@ export interface MetaDriver {
   /** CREATE-Anweisung der Routine, wie die Datenbank sie liefert (ohne Trennzeichen am Ende) */
   routineDdl(database: string, schema: string, r: RoutineInfo): Promise<string>;
   describeTable(database: string, schema: string, name: string): Promise<TableInfo>;
+  /** MySQL/MariaDB: kennt der Server diese Sortierung? */
+  knowsCollation?(charset: string, collation: string): Promise<boolean>;
   /** Tabellen (ohne Views) mit Spalten und Fremdschlüsseln – in wenigen Katalog-Abfragen statt je Tabelle */
   erModel(database: string, schema: string): Promise<ErModel>;
   getDdl(database: string, schema: string, name: string, kind: ObjectKind): Promise<string>;

@@ -92,6 +92,20 @@ test('MySQL 8: maskierte Katalogausdrücke werden wieder gültiges SQL (mysqlExp
   assert.equal(mysqlExpression("_binary\\'\u00ff\u0080\\\\0\\\\\\'\\'"), "X'ff800027'");
 });
 
+// Review 25.12.2026, #418
+test('MySQL: Zeichensatz und Sortierung der Spalte, wenn sie von der Tabelle abweichen (columnSql)', () => {
+  const c = col('varchar(20)', { charset: 'latin1', collation: 'latin1_bin' });
+  const sql = (dst: 'mysql' | 'postgres', table?: string) => columnSql('mysql', dst, c, c.dataType, [], 't', table);
+  assert.equal(sql('mysql', 'utf8mb4_general_ci'), '`c` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NULL');
+  assert.equal(sql('mysql', 'latin1_bin'), '`c` varchar(20) NULL');
+  assert.equal(sql('postgres'), 'c varchar(20) NULL');
+  // berechnete Spalte: die Sortierung steht vor dem Ausdruck
+  assert.equal(
+    columnSql('mysql', 'mysql', { ...c, generated: '`a`', stored: true }, c.dataType, [], 't', 'utf8mb4_general_ci'),
+    '`c` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin GENERATED ALWAYS AS (`a`) STORED',
+  );
+});
+
 test('F032: MySQL ON UPDATE CURRENT_TIMESTAMP bleibt im selben Typ, sonst Hinweis', () => {
   const w: string[] = [];
   assert.equal(columnSql('mysql', 'mysql', col('datetime', { defaultValue: 'CURRENT_TIMESTAMP', onUpdate: 'CURRENT_TIMESTAMP' }), 'datetime', w, 't'), '`c` datetime NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');

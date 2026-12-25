@@ -472,8 +472,92 @@ async function mysqlExpressions() {
   });
 }
 
+/** Zeichensatz und Sortierung einzelner Spalten (MySQL und MariaDB) */
+// Review 25.12.2026, #418
+async function columnCollations() {
+  const mysqlId = ids.mysql;
+  const mariaId = (await store.save(input('mysql', { name: 'mariadb', port: 15307 }))).id;
+  const x = 'dump_coll';
+  const file = path.join(dir, `${x}.sql`);
+  const columns = (db: string) =>
+    scalar(
+      'mysql',
+      db,
+      "SELECT GROUP_CONCAT(CONCAT_WS(' ', COLUMN_NAME, CHARACTER_SET_NAME, COLLATION_NAME) ORDER BY ORDINAL_POSITION SEPARATOR '; ') " +
+        `FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '${db}' AND TABLE_NAME = 'artikel'`,
+    );
+  const copy = async (from: string, to: string, db: string) => {
+    const s = await waitJob(
+      await m.startCopy({
+        source: {
+          connectionId: from,
+          database: x,
+          tables: [{ schema: '', name: 'artikel' }],
+          views: [],
+          structure: true,
+          data: true,
+          dropFirst: true,
+          rowsPerInsert: 250,
+        },
+        targetConnectionId: to,
+        targetDatabase: db,
+        createDatabase: true,
+        stopOnError: true,
+        transaction: false,
+      }),
+    );
+    assert.equal(s.state, 'done', `${s.error} ${s.log.join(' | ')}`);
+    return s;
+  };
+  const create = async (extra: string) => {
+    await createDb('mysql', x);
+    await exec(
+      'mysql',
+      x,
+      'CREATE TABLE artikel (id int PRIMARY KEY, code varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin UNIQUE, ' +
+        `alt varchar(20) CHARACTER SET latin1 COLLATE latin1_bin, name varchar(20), art enum('a','b') COLLATE utf8mb4_bin${extra}) ` +
+        'DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci',
+    );
+    await exec('mysql', x, "INSERT INTO artikel (id, code, alt, name) VALUES (1, 'a', 'ä', 'x'), (2, 'A', 'b', 'y')");
+  };
+  try {
+    for (const [server, id] of [['mysql', mysqlId], ['mariadb', mariaId]]) {
+      console.log(`\nSortierung je Spalte: ${server}`);
+      ids.mysql = id;
+      await step('Dump und Einspielen: Zeichensatz und Sortierung gleich, „a“ und „A“ bleiben verschieden', async () => {
+        await create('');
+        await dumpDb('mysql', 'mysql', x, file, false);
+        await dropDb('mysql', 'dump_coll_ziel');
+        const r = await load('mysql', 'dump_coll_ziel', file);
+        assert.equal(r.state, 'done', `${r.error} ${r.log.join(' | ')}`);
+        assert.equal(await columns('dump_coll_ziel'), await columns(x));
+        assert.equal(Number(await scalar('mysql', 'dump_coll_ziel', 'SELECT COUNT(*) FROM artikel')), 2);
+      });
+      await step('Kopie: Zeichensatz und Sortierung gleich', async () => {
+        await dropDb('mysql', 'dump_coll_kopie');
+        await copy(id, id, 'dump_coll_kopie');
+        assert.equal(await columns('dump_coll_kopie'), await columns(x));
+      });
+    }
+    console.log('\nSortierung je Spalte: mariadb → mysql');
+    await step('Kopie mit einer Sortierung, die MySQL nicht kennt: läuft, Vorgabe der Tabelle, Hinweis im Protokoll', async () => {
+      ids.mysql = mariaId;
+      await create(', neu varchar(20) COLLATE utf8mb4_uca1400_ai_ci');
+      ids.mysql = mysqlId;
+      await dropDb('mysql', 'dump_coll_kopie');
+      const s = await copy(mariaId, mysqlId, 'dump_coll_kopie');
+      assert.ok(s.log.some((l) => /artikel\.neu: Sortierung utf8mb4_uca1400_ai_ci kennt der Zielserver nicht/.test(l)), s.log.join(' | '));
+      const got = String(await columns('dump_coll_kopie'));
+      assert.match(got, /code utf8mb4 utf8mb4_bin;.*neu utf8mb4 utf8mb4_general_ci/);
+    });
+  } finally {
+    ids.mysql = mysqlId;
+  }
+}
+
 async function main() {
-  assertTestContainers(Object.entries(targets).map(([name, x]) => ({ name, host: '127.0.0.1', port: x.port })));
+  const containers = Object.entries(targets).map(([name, x]) => ({ name, host: '127.0.0.1', port: x.port }));
+  assertTestContainers([...containers, { name: 'mariadb', host: '127.0.0.1', port: 15307 }]);
   for (const d of Object.keys(targets) as SqlDialect[]) ids[d] = (await store.save(input(d))).id;
 
   for (const src of ['mysql', 'postgres', 'mssql'] as const) {
@@ -504,6 +588,7 @@ async function main() {
 
   await specialObjects();
   await mysqlExpressions();
+  await columnCollations();
 
   console.log('\nFremde Dumps');
   const mysqldump = (...extra: string[]) =>

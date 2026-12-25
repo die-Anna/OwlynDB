@@ -510,6 +510,9 @@ export interface ColumnInfo {
   primaryKey: boolean;
   autoIncrement: boolean;
   comment?: string;
+  /** MySQL/MariaDB, Textspalten: Zeichensatz und Sortierung der Spalte (auch wenn sie die Vorgabe der Tabelle sind) */
+  charset?: string;
+  collation?: string;
   /** berechnete Spalte: der Ausdruck (PostgreSQL GENERATED … AS (…) STORED, MySQL GENERATED, SQL Server AS …; dann kein defaultValue) */
   generated?: string;
   /** berechnete Spalte wird gespeichert (STORED/PERSISTED) statt beim Lesen gerechnet */

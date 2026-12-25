@@ -294,8 +294,11 @@ Rechtsklick im Baum:
   (jede hinter denen, die sie benutzt) und lässt sich deshalb ohne Sortierung einspielen. Identitätsspalten laufen danach hinter
   dem höchsten Wert weiter (auch bei *nur Daten*). Mit kommen im selben Datenbanktyp: berechnete Spalten mit ihrem Ausdruck,
   `rowversion`, CHECK-Einschränkungen, Fremdschlüssel samt `ON DELETE`/`ON UPDATE`, Indizes im Wortlaut des Servers (Teilindizes,
-  Ausdrücke, FULLTEXT, INCLUDE, Präfixlängen), MySQL `ON UPDATE CURRENT_TIMESTAMP`, Zeichensatz und Kollation der Tabellen,
-  PostgreSQL ENUM- und DOMAIN-Typen sowie SQL-Server-Aliastypen, materialisierte Sichten. Zeitstempel werden in UTC gelesen und
+  Ausdrücke, FULLTEXT, INCLUDE, Präfixlängen), MySQL `ON UPDATE CURRENT_TIMESTAMP`, Zeichensatz und Kollation der Tabellen und
+  einzelner Spalten, PostgreSQL ENUM- und DOMAIN-Typen sowie SQL-Server-Aliastypen, materialisierte Sichten. Kennt beim Kopieren zwischen
+  MySQL und MariaDB der Zielserver die Kollation einer Spalte nicht, bekommt sie die Vorgabe der Tabelle; das steht im Protokoll. Beim
+  Dump in eine Datei bleibt die Kollation so, wie sie in der Quelle steht.
+  Zeitstempel werden in UTC gelesen und
   geschrieben, damit sie nicht von der Zeitzone der Server abhängen. Ein `datetimeoffset` aus SQL Server wird für MySQL und MariaDB
   auf UTC umgerechnet; der ursprüngliche Offset geht dabei verloren.
   *Vorher löschen* löscht nur die Objekte des Dumps, ohne

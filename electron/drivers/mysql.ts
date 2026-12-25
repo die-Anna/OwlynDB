@@ -288,9 +288,23 @@ export class MysqlDriver implements MetaDriver {
 
   private async columns(database: string, table: string): Promise<ColumnInfo[]> {
     const [rows, mariadb] = await Promise.all([
-      this.q<{ name: string; type: string; nullable: string; def: string | null; ckey: string; extra: string; comment: string; expr: string | null }[]>(
+      this.q<
+        {
+          name: string;
+          type: string;
+          nullable: string;
+          def: string | null;
+          ckey: string;
+          extra: string;
+          comment: string;
+          expr: string | null;
+          charset: string | null;
+          collation: string | null;
+        }[]
+      >(
         `SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type, IS_NULLABLE AS nullable, COLUMN_DEFAULT AS def,
-                COLUMN_KEY AS ckey, EXTRA AS extra, COLUMN_COMMENT AS comment, GENERATION_EXPRESSION AS expr
+                COLUMN_KEY AS ckey, EXTRA AS extra, COLUMN_COMMENT AS comment, GENERATION_EXPRESSION AS expr,
+                CHARACTER_SET_NAME AS charset, COLLATION_NAME AS collation
            FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
         [database, table],
       ),
@@ -328,6 +342,7 @@ export class MysqlDriver implements MetaDriver {
         primaryKey: r.ckey === 'PRI',
         autoIncrement: /auto_increment/i.test(r.extra),
         comment: r.comment || undefined,
+        ...(r.collation ? { charset: r.charset ?? undefined, collation: r.collation } : {}),
         ...(generated ? { generated: r.expr ?? '', stored: /STORED/i.test(r.extra) } : {}),
         ...(onUpdate ? { onUpdate } : {}),
       };
@@ -360,6 +375,19 @@ export class MysqlDriver implements MetaDriver {
       // andere Datenbank: als Schema des Ziels
       fks.map((f) => ({ name: f.name, schema: '', table: f.t, column: f.c, refSchema: f.rs === database ? '' : f.rs, refTable: f.rt, refColumn: f.rc })),
     );
+  }
+
+  /** kennt der Server diese Sortierung? (Kopieren zwischen MySQL und MariaDB: nicht jede gibt es auf beiden) */
+  async knowsCollation(charset: string, collation: string): Promise<boolean> {
+    if (!/^\w+$/.test(charset) || !/^\w+$/.test(collation)) return false;
+    try {
+      await this.q(`SELECT CONVERT('' USING ${charset}) COLLATE ${collation}`);
+      return true;
+    } catch (e) {
+      // nur „unbekannt“ zählt als Nein – eine gestörte Verbindung darf die Sortierung nicht still streichen
+      if (/^ER_UNKNOWN_(COLLATION|CHARACTER_SET)$/.test((e as { code?: string }).code ?? '')) return false;
+      throw e;
+    }
   }
 
   async describeTable(database: string, _schema: string, name: string): Promise<TableInfo> {

@@ -4,8 +4,77 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ColumnInfo, CompareItem, SqlDialect, TableInfo } from '../../../shared/api-types';
 import { compareScript } from '../../../shared/compare-script';
-import { compareSchemas, rewriteHead, rewriteTrigger, withoutSchema } from '../../compare';
-import type { MetaDriver } from '../../drivers/common';
+import { compareSchemas, mapSchema, rewriteHead, rewriteTrigger, sequenceRefs, withoutSchema } from '../../compare';
+import type { MetaDriver, SchemaNames } from '../../drivers/common';
+
+const column = (name: string, dataType: string, defaultValue: string | null, more: Partial<ColumnInfo> = {}): ColumnInfo => ({
+  name,
+  dataType,
+  nullable: true,
+  defaultValue,
+  primaryKey: false,
+  autoIncrement: /^nextval\(/.test(defaultValue ?? ''),
+  ...more,
+});
+
+/** Treiber nur mit dem, was der Vergleich von Tabellen braucht */
+function fake(tables: Record<string, ColumnInfo[]>, names: Partial<SchemaNames> = {}): MetaDriver {
+  return {
+    listObjects: async () => Object.keys(tables).map((name) => ({ name, kind: 'table' })),
+    listRoutines: async () => [],
+    describeTable: async (_db: string, _schema: string, name: string): Promise<TableInfo> => ({ columns: tables[name], indexes: [], foreignKeys: [], referencedBy: [] }),
+    schemaNames: async () => ({ objects: [], types: [], sequences: [], ...names }),
+  } as unknown as MetaDriver;
+}
+
+const compare = (dialect: SqlDialect, src: MetaDriver, dst: MetaDriver, from = 'public', to = 'staging') =>
+  compareSchemas(dialect, { driver: src, database: 'shop', schema: from }, { driver: dst, database: 'shop', schema: to });
+
+// Review 25.12.2026, #229
+test('Schema-Qualifizierung: Bezeichner und regclass ziehen um, Zeichenketten und Kommentare bleiben', () => {
+  const map = (s: string) => mapSchema('postgres', s, 'public', 'staging');
+  assert.equal(map("nextval('public.kunden_id_seq'::regclass)"), "nextval('staging.kunden_id_seq'::regclass)");
+  assert.equal(map(`SELECT 'public.x', "public" . "T" FROM public.t -- public.t`), `SELECT 'public.x', staging."T" FROM staging.t -- public.t`);
+  assert.equal(map('$$ FROM public.t $$, a.public.t, x::public.farbe[]'), '$$ FROM public.t $$, a.public.t, x::staging.farbe[]');
+  assert.equal(mapSchema('postgres', 'public.a(public.b)', 'public', '', (n) => n === 'a'), 'a(public.b)');
+  assert.equal(mapSchema('mssql', "(NEXT VALUE FOR [DBO].[seq]), 'dbo.x'", 'dbo', 's 2'), "(NEXT VALUE FOR [s 2].[seq]), 'dbo.x'");
+  assert.deepEqual(sequenceRefs('postgres', `(nextval('"Lager".nr'::regclass) + 1)`), [{ schema: 'Lager', name: 'nr' }]);
+  assert.deepEqual(sequenceRefs('mssql', '(NEXT VALUE FOR [seq])'), [{ name: 'seq' }]);
+});
+
+// Review 25.12.2026, #229
+test('Sequenz-Standardwerte: derselbe in zwei Schemas ist gleich, ein geänderter wird nie zu DROP DEFAULT', async () => {
+  const seq = [{ schema: 'staging', name: 'nummern' }];
+  const src = fake({ t: [column('id', 'integer', "nextval('public.t_id_seq'::regclass)"), column('nr', 'integer', "nextval('public.nummern'::regclass)")] }, { objects: ['t_id_seq', 'nummern'] });
+  const dst = fake({ t: [column('id', 'integer', "nextval('staging.t_id_seq'::regclass)"), column('nr', 'integer', null)] }, { sequences: seq });
+  const r = await compare('postgres', src, dst);
+  assert.deepEqual(r.items.flatMap((i) => i.script.tables ?? []), ["ALTER TABLE staging.t ALTER COLUMN nr SET DEFAULT nextval('staging.nummern'::regclass);"]);
+  // ohne die Sequenz im Ziel: nur ein Hinweis, die Anweisung auskommentiert
+  const missing = await compare('postgres', src, fake({ t: [column('id', 'integer', "nextval('staging.t_id_seq'::regclass)"), column('nr', 'integer', '5')] }));
+  assert.match(missing.items[0].details.join(' | '), /Sequenz staging\.nummern fehlt im Ziel/);
+  assert.deepEqual(missing.items[0].script.tables![0].split('\n').filter((l) => !l.startsWith('--')), []);
+});
+
+// Review 25.12.2026, #229
+test('SQL Server: Typänderung mit Sequenz-Standardwert legt die DEFAULT-Einschränkung wieder an', async () => {
+  const src = fake({ t: [column('nr', 'bigint', '(NEXT VALUE FOR [dbo].[nummern])')] });
+  const dst = fake({ t: [column('nr', 'int', '(NEXT VALUE FOR [dbo].[nummern])')] }, { sequences: [{ schema: 'dbo', name: 'nummern' }] });
+  const [item] = (await compare('mssql', src, dst, 'dbo', 'dbo')).items;
+  assert.match(item.script.tables!.join('\n'), /ADD DEFAULT \(NEXT VALUE FOR \[dbo\]\.\[nummern\]\) FOR \[nr\]/);
+});
+
+// Review 25.12.2026, #229
+test('Neue Tabelle mit Sequenz-Standardwert: eigene Sequenz als serial, fremde als SET DEFAULT', async () => {
+  const src = fake(
+    { t: [column('id', 'integer', "nextval('public.t_id_seq'::regclass)", { nullable: false }), column('nr', 'integer', "nextval('public.nummern'::regclass)")] },
+    { objects: ['t_id_seq', 'nummern'] },
+  );
+  const [item] = (await compare('postgres', src, fake({}, { sequences: [{ schema: 'staging', name: 'nummern' }] }))).items;
+  const sql = item.script.tables!.join('\n');
+  assert.match(sql, /id serial NOT NULL/);
+  assert.match(sql, /ALTER TABLE staging\.t ALTER COLUMN nr SET DEFAULT nextval\('staging\.nummern'::regclass\);/);
+  assert.ok(!/IDENTITY/.test(sql), sql);
+});
 
 test('F037: PostgreSQL – Funktion und Trigger auf das Ziel-Schema', () => {
   assert.equal(rewriteHead('postgres', 'CREATE OR REPLACE FUNCTION public.f_x()\n RETURNS integer', 'public', 'staging'), 'CREATE OR REPLACE FUNCTION staging.f_x()\n RETURNS integer');

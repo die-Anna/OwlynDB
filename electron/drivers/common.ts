@@ -160,9 +160,12 @@ export interface MetaDriver {
   searchObjects(database: string | null, pattern: string, limit: number): Promise<SearchHit[]>;
   /** CREATE-Anweisung der Routine, wie die Datenbank sie liefert (ohne Trennzeichen am Ende) */
   routineDdl(database: string, schema: string, r: RoutineInfo): Promise<string>;
-  describeTable(database: string, schema: string, name: string): Promise<TableInfo>;
+  /** qualified (PostgreSQL, für den Schema-Vergleich): in allen Ausdrücken und Typen steht das Schema, unabhängig vom search_path */
+  describeTable(database: string, schema: string, name: string, qualified?: boolean): Promise<TableInfo>;
   /** MySQL/MariaDB: kennt der Server diese Sortierung? */
   knowsCollation?(charset: string, collation: string): Promise<boolean>;
+  /** PostgreSQL und SQL Server, für den Schema-Vergleich: was im Schema liegt, siehe SchemaNames */
+  schemaNames?(database: string, schema: string): Promise<SchemaNames>;
   /** Tabellen (ohne Views) mit Spalten und Fremdschlüsseln – in wenigen Katalog-Abfragen statt je Tabelle */
   erModel(database: string, schema: string): Promise<ErModel>;
   getDdl(database: string, schema: string, name: string, kind: ObjectKind): Promise<string>;
@@ -195,6 +198,15 @@ export interface MetaDriver {
    */
   killServerSession(id: string, started: string | undefined, server: string, mode: 'query' | 'session'): Promise<void>;
   close(): Promise<void>;
+}
+
+export interface SchemaNames {
+  /** PostgreSQL: Tabellen, Views, Sequenzen und Routinen des Schemas, ohne die aus Erweiterungen */
+  objects: string[];
+  /** PostgreSQL: eigene Typen des Schemas (ENUM, DOMAIN …), ohne die aus Erweiterungen */
+  types: string[];
+  /** Sequenzen der ganzen Datenbank */
+  sequences: { schema: string; name: string }[];
 }
 
 /** benutzerdefinierter Typ für den Dump */

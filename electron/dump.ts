@@ -590,9 +590,12 @@ export function createTableSql(dialect: Dialect, info: TableInfo, name: string, 
   return createTable(dialect, dialect, { schema: '', name, info, toSchema: '', toName: name, types: info.columns.map((c) => c.dataType), skip: new Set() }, target, warnings);
 }
 
-/** Standardwert im selben Datenbanktyp ('' = keiner) */
-export function sameDialectDefault(dialect: Dialect, c: ColumnInfo): string {
-  return defaultFor(dialect, dialect, c, c.dataType) ?? '';
+/**
+ * Standardwert im selben Datenbanktyp für den Schema-Vergleich ('' = keiner): der Ausdruck des Katalogs, auch mit Sequenz –
+ * nur Dump und Kopie lassen diesen weg (dort entstehen Zähler bzw. Identität anders, siehe defaultFor)
+ */
+export function sameDialectDefault(_dialect: Dialect, c: ColumnInfo): string {
+  return c.defaultValue ?? '';
 }
 
 /** CREATE [UNIQUE] INDEX bzw. ADD CONSTRAINT … UNIQUE für einen Index der Quelle; null = übersprungen (mit Hinweis) */

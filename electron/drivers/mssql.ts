@@ -39,6 +39,7 @@ import {
   KILL_TEXT,
   groupIncoming,
   MetaDriver,
+  SchemaNames,
   normalizeCell,
   textCutFlag,
   NUMERIC_TYPE,
@@ -465,6 +466,15 @@ export class MssqlDriver implements MetaDriver {
       cols.map((c) => ({ schema, table: c.t, name: c.c, type: formatType(c.type, c.max_length, c.precision, c.scale), nullable: c.nullable, pk: c.pk })),
       fks.map((f) => ({ name: f.name, schema, table: f.t, column: f.c, refSchema: f.rs, refTable: f.rt, refColumn: f.rc })),
     );
+  }
+
+  /** für den Schema-Vergleich zählen hier nur die Sequenzen (Verweise auf das Schema schreibt er im Text um) */
+  async schemaNames(database: string): Promise<SchemaNames> {
+    const db = quote(database);
+    const sequences = await this.q<{ schema: string; name: string }>(
+      `SELECT s.name AS [schema], o.name FROM ${db}.sys.sequences o JOIN ${db}.sys.schemas s ON s.schema_id = o.schema_id`,
+    );
+    return { objects: [], types: [], sequences };
   }
 
   async describeTable(database: string, schema: string, name: string): Promise<TableInfo> {

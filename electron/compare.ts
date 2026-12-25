@@ -1,6 +1,6 @@
 import type { CheckInfo, ColumnInfo, CompareItem, CompareResult, Dialect, ForeignKeyInfo, IndexInfo, RoutineInfo, TableInfo } from '../shared/api-types';
-import { commentText, quoteIdent } from '../shared/sql-util';
-import type { MetaDriver } from './drivers/common';
+import { commentOut, commentText, quoteIdent } from '../shared/sql-util';
+import type { MetaDriver, SchemaNames } from './drivers/common';
 import { columnSql, createTableSql, orderByRefs, orderByUse, sameDialectDefault } from './dump';
 import { createOrAlter, dumpScript, editorScript } from './routines';
 
@@ -45,6 +45,75 @@ export function rewriteRefs(dialect: Dialect, text: string, fromSchema: string, 
   if (!fromSchema || !toSchema || fromSchema === toSchema) return text;
   return text.replace(new RegExp(`(^|[^\\w"\\]])${identRe(dialect, fromSchema)}\\s*\\.\\s*`, 'g'), `$1${quoteIdent(dialect, toSchema)}.`);
 }
+
+/** Bezeichner mit oder ohne Anführungszeichen ohne diese */
+const unquoteIdent = (s: string) => (s.startsWith('[') ? s.slice(1, -1).replace(/]]/g, ']') : s.startsWith('"') ? s.slice(1, -1).replace(/""/g, '"') : s);
+
+/** Kommentare, Zeichenketten, Bezeichner; alles Übrige Zeichen für Zeichen (PostgreSQL: [ ist dort kein Anführungszeichen) */
+const TOKENS = {
+  postgres: /--[^\n]*|\/\*[\s\S]*?\*\/|(?<![\w$])[eE]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$|"(?:""|[^"])*"|[\p{L}_][\p{L}\p{N}_$]*|[\s\S]/gu,
+  mssql: /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|\[(?:\]\]|[^\]])*\]|"(?:""|[^"])*"|[\p{L}_@#][\p{L}\p{N}_@#$]*|[\s\S]/gu,
+};
+
+/**
+ * Verweise „from.name“ auf „to.name“ (to leer: ohne Schema). Anders als eine Textsuche lässt das Zeichenketten und Kommentare,
+ * wie sie sind – nur den Namen in „'schema.seq'::regclass“ (und den übrigen reg-Typen) nicht. moves: welche Namen umziehen.
+ */
+export function mapSchema(dialect: Dialect, text: string, from: string, to: string, moves: (name: string) => boolean = () => true): string {
+  if (dialect === 'mysql' || !from || from === to) return text;
+  const same = (ident: string) => {
+    const s = unquoteIdent(ident);
+    return dialect === 'mssql' ? s.toLowerCase() === from.toLowerCase() : s === from;
+  };
+  const target = to ? `${quoteIdent(dialect, to)}.` : '';
+  const tokens = text.match(TOKENS[dialect === 'mssql' ? 'mssql' : 'postgres']) ?? [];
+  const blank = (t: string | undefined) => t !== undefined && /^(\s|--|\/\*)/.test(t);
+  const skip = (k: number) => {
+    while (blank(tokens[k])) k++;
+    return k;
+  };
+  let out = '';
+  let last = '';
+  for (let k = 0; k < tokens.length; k++) {
+    const t = tokens[k];
+    // „db.schema.name“ bzw. „alias.spalte“ (nach einem Punkt) bleibt
+    if (last !== '.' && /^(["[]|[\p{L}_])/u.test(t) && same(t)) {
+      const dot = skip(k + 1);
+      const name = tokens[dot] === '.' ? tokens[skip(dot + 1)] : undefined;
+      if (name !== undefined && /^(["[]|[\p{L}_])/u.test(name) && moves(unquoteIdent(name))) {
+        out += target;
+        k = skip(dot + 1) - 1;
+        last = '.';
+        continue;
+      }
+    }
+    if (dialect === 'postgres' && t.startsWith("'") && /^\s*::\s*(pg_catalog\.)?reg[a-z]+/i.test(tokens.slice(k + 1, k + 8).join(''))) {
+      const inner = t.slice(1, -1).replace(/''/g, "'");
+      out += `'${mapSchema(dialect, inner, from, to, moves).replace(/'/g, "''")}'`;
+    } else out += t;
+    if (!blank(t)) last = t;
+  }
+  return out;
+}
+
+/** Standardwert, der eine Sequenz braucht */
+const SEQUENCE_DEFAULT = /\bNEXT\s+VALUE\s+FOR\b|\bnextval\s*\(/i;
+const NAME_PART = '(?:\\[(?:\\]\\]|[^\\]])*\\]|"(?:""|[^"])*"|[^\\s.()\\[\\]",\']+)';
+
+/** die Sequenzen, die ein Standardwert nennt; schema fehlt, wenn er keines angibt */
+export function sequenceRefs(dialect: Dialect, def: string): { schema?: string; name: string }[] {
+  const texts =
+    dialect === 'postgres'
+      ? [...def.matchAll(/\bnextval\s*\(\s*'((?:''|[^'])*)'/gi)].map((m) => m[1].replace(/''/g, "'"))
+      : [...def.matchAll(new RegExp(`\\bNEXT\\s+VALUE\\s+FOR\\s+(${NAME_PART}(?:\\s*\\.\\s*${NAME_PART})*)`, 'gi'))].map((m) => m[1]);
+  return texts.map((s) => {
+    const parts = (s.match(new RegExp(NAME_PART, 'g')) ?? [s]).map(unquoteIdent);
+    return { ...(parts.length > 1 ? { schema: parts[parts.length - 2] } : {}), name: parts[parts.length - 1] };
+  });
+}
+
+/** PostgreSQL: Spaltentyp → serial, das die Sequenz tabelle_spalte_seq mit anlegt */
+const SERIAL: Record<string, string> = { smallint: 'smallserial', integer: 'serial', bigint: 'bigserial' };
 
 const IDENT_MSSQL = '(?:\\[[^\\]]*\\]|"[^"]*"|[^\\s.(\\[\\]"]+)';
 const IDENT_PG = '(?:"(?:[^"]|"")+"|[^\\s".(]+)';
@@ -114,6 +183,78 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
 
   const [srcObjs, dstObjs] = await Promise.all([src.driver.listObjects(src.database, src.schema), dst.driver.listObjects(dst.database, dst.schema)]);
 
+  // --- Schema-Qualifizierung: die Quelle in den Namen des Ziels, verglichen wird ohne das eigene Schema ---------------
+  const noNames: SchemaNames = { objects: [], types: [], sequences: [] };
+  const [srcNames, dstNames] = await Promise.all(
+    [src, dst].map(async (side) => (await side.driver.schemaNames?.(side.database, side.schema)) ?? noNames),
+  );
+  /**
+   * PostgreSQL: nur auf das Ziel-Schema, was im Quell-Schema selbst liegt – Objekte aus Erweiterungen (citext …) bleiben. Typen
+   * legt der Vergleich nicht an: fehlt einer im Ziel-Schema, verweist das Skript weiter auf den der Quelle (mit Hinweis).
+   */
+  const moves = (name: string) => {
+    if (dialect !== 'postgres' || srcNames.objects.includes(name)) return true;
+    if (!srcNames.types.includes(name)) return false;
+    if (dstNames.types.includes(name)) return true;
+    warnings.push(`Typ ${src.schema}.${name} gibt es im Schema ${dst.schema} nicht – das Skript verweist weiter auf ${src.schema}.`);
+    return false;
+  };
+  const toTarget = (text: string) => mapSchema(dialect, text, src.schema, dst.schema, moves);
+  const plain = (text: string) => mapSchema(dialect, text, dst.schema, '');
+  /** Tabelle der Quelle, wie sie im Ziel-Schema heißen muss */
+  const inTarget = (info: TableInfo): TableInfo => ({
+    ...info,
+    columns: info.columns.map((c) => ({
+      ...c,
+      dataType: toTarget(c.dataType),
+      defaultValue: c.defaultValue == null ? c.defaultValue : toTarget(c.defaultValue),
+      ...(c.generated !== undefined ? { generated: toTarget(c.generated) } : {}),
+    })),
+    indexes: info.indexes.map((i) => ({ ...i, ...(i.definition ? { definition: toTarget(i.definition) } : {}), ...(i.where ? { where: toTarget(i.where) } : {}) })),
+    ...(info.checks ? { checks: info.checks.map((k) => ({ ...k, expression: toTarget(k.expression) })) } : {}),
+  });
+  // mit Schema bei allen Namen (PostgreSQL): sonst hinge der Text davon ab, was im search_path liegt
+  const describeSrc = async (name: string) => inTarget(await src.driver.describeTable(src.database, src.schema, name, true));
+  const describeDst = (name: string) => dst.driver.describeTable(dst.database, dst.schema, name, true);
+
+  /** Sequenzen, die der Standardwert nennt und die es im Ziel nicht gibt */
+  function missingSequences(def: string): string[] {
+    const eq = (a: string, b: string) => (dialect === 'mssql' ? a.toLowerCase() === b.toLowerCase() : a === b);
+    return sequenceRefs(dialect, def)
+      .filter((r) => {
+        const schemas = r.schema !== undefined ? [r.schema] : [dst.schema, 'dbo'];
+        return !dstNames.sequences.some((s) => eq(s.name, r.name) && schemas.some((x) => eq(s.schema, x)));
+      })
+      .map((r) => (r.schema !== undefined ? `${q(r.schema)}.${q(r.name)}` : q(r.name)));
+  }
+
+  /** Hinweis statt einer Anweisung, die ins Leere zeigte: als Kommentar ins Skript und in die Liste der Unterschiede */
+  function sequenceHint(table: string, column: string, missing: string[], stmt: string, notes: string[]): string {
+    const text = `Spalte ${column}: Sequenz ${missing.join(', ')} fehlt im Ziel – Standardwert nicht gesetzt`;
+    notes.push(text);
+    return `-- ${commentText(`${table}: ${text}. Sequenz anlegen, dann erneut vergleichen.`)}\n${commentOut(stmt)}`;
+  }
+
+  const setDefault = (table: string, column: string, def: string) =>
+    end(dialect === 'mssql' ? `ALTER TABLE ${full(table)} ADD DEFAULT ${def} FOR ${q(column)}` : `ALTER TABLE ${full(table)} ALTER COLUMN ${q(column)} SET DEFAULT ${def}`);
+
+  /**
+   * Spalte, die neu angelegt wird und eine Sequenz braucht: PostgreSQL als serial, wenn sie ihre eigene hat (die entsteht mit),
+   * sonst ohne Standardwert – def ist dann extra zu setzen (columnSql ließe ihn weg bzw. machte eine Identität daraus)
+   */
+  function withSequence(table: string, c: ColumnInfo): { column: ColumnInfo; def?: string } {
+    const def = c.defaultValue;
+    if (def == null || !SEQUENCE_DEFAULT.test(def)) return { column: c };
+    const bare = { ...c, autoIncrement: false, defaultValue: null };
+    const own = `${table}_${c.name}_seq`;
+    const [ref] = sequenceRefs(dialect, def);
+    const serial = dialect === 'postgres' && !c.identity && /^nextval\('(?:''|[^'])*'::regclass\)$/.test(def) && ref?.schema === dst.schema && ref.name === own;
+    if (serial && SERIAL[c.dataType] && !dstNames.sequences.some((s) => s.schema === dst.schema && s.name === own)) {
+      return { column: { ...bare, dataType: SERIAL[c.dataType] } };
+    }
+    return { column: bare, def };
+  }
+
   // --- Tabellen -----------------------------------------------------------------------------------
   const tablesOf = (list: typeof srcObjs) => new Map(list.filter((o) => o.kind === 'table').map((o) => [key(o.name), o.name]));
   const st = tablesOf(srcObjs);
@@ -124,19 +265,26 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
     const s = st.get(k);
     const d = dt.get(k);
     if (s && !d) {
-      const info = await src.driver.describeTable(src.database, src.schema, s);
+      const info = await describeSrc(s);
       const details = [`nur in der Quelle (${info.columns.length} Spalten)`];
       if (info.special) {
         details.push(`${info.special} – im Skript als normale Tabelle`);
         warnings.push(`${s} ist ${info.special} – das Skript legt eine normale Tabelle an.`);
       }
+      const columns = info.columns.map((c) => withSequence(s, c));
+      const defaults = columns.flatMap(({ column, def }) => {
+        if (def === undefined) return [];
+        const missing = missingSequences(def);
+        const stmt = setDefault(s, column.name, def);
+        return [missing.length ? sequenceHint(s, column.name, missing, stmt, details) : stmt];
+      });
       return {
         kind: 'table',
         name: s,
         status: 'onlySource',
         details,
         script: {
-          tables: [end(createTableSql(dialect, info, s, full(s), warnings))],
+          tables: [end(createTableSql(dialect, { ...info, columns: columns.map((x) => x.column) }, s, full(s), warnings)), ...defaults],
           post: [
             ...info.indexes.filter((i) => !i.primary).map((i) => createIndex(s, i, info)).filter((x): x is string => x !== null).map(end),
             ...info.foreignKeys.map((f) => end(addForeignKey(s, f))),
@@ -151,7 +299,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       onlyTarget.push({ schema: dst.schema, name: d, info, item });
       return item;
     }
-    const [a, b] = await Promise.all([src.driver.describeTable(src.database, src.schema, s!), dst.driver.describeTable(dst.database, dst.schema, d!)]);
+    const [a, b] = await Promise.all([describeSrc(s!), describeDst(d!)]);
     return diffTable(d!, a, b);
   });
   // Tabellen nur im Ziel: verweisende vor denen, auf die sie zeigen – so lässt sich die Löschphase ohne CASCADE ausführen
@@ -230,13 +378,14 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
     );
   }
 
-  /** Anweisungen, die eine Spalte im Ziel (b) wie in der Quelle (a) machen */
+  /** Anweisungen, die eine Spalte im Ziel (b) wie in der Quelle (a) machen; notes: Hinweise für die Liste der Unterschiede */
   function alterColumn(
     table: string,
     a: ColumnInfo,
     b: ColumnInfo,
     changes: { type: boolean; nullable: boolean; def: boolean; collation: boolean },
     tableCollation: string | undefined,
+    notes: string[],
   ): string[] {
     const t = full(table);
     const col = q(a.name);
@@ -255,20 +404,33 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       if (changes.nullable) out.push(end(`ALTER TABLE ${t} ALTER COLUMN ${col} ${a.nullable ? 'DROP' : 'SET'} NOT NULL`));
       if (changes.def) {
         const def = sameDialectDefault('postgres', a);
-        out.push(end(def ? `ALTER TABLE ${t} ALTER COLUMN ${col} SET DEFAULT ${def}` : `ALTER TABLE ${t} ALTER COLUMN ${col} DROP DEFAULT`));
+        const missing = missingSequences(def);
+        // Identität auf einer, Sequenz auf der anderen Seite: SET DEFAULT lehnt der Server ab, DROP DEFAULT nähme den Zähler
+        if ((b.identity && def) || (a.identity && SEQUENCE_DEFAULT.test(b.defaultValue ?? ''))) {
+          const text = `Spalte ${a.name}: Identität und Sequenz-Standardwert – bitte von Hand anpassen`;
+          notes.push(text);
+          out.push(`-- ${commentText(`${table}: ${text}`)}`);
+        } else if (missing.length) out.push(sequenceHint(table, a.name, missing, setDefault(table, a.name, def), notes));
+        else out.push(def ? setDefault(table, a.name, def) : end(`ALTER TABLE ${t} ALTER COLUMN ${col} DROP DEFAULT`));
       }
       return out;
     }
     // SQL Server: Standardwerte sind eigene Einschränkungen – sie blockieren das Ändern des Typs, also vorher weg und danach neu
     const hadDefault = b.defaultValue != null;
-    const redo = changes.def || (retype && hadDefault);
+    let def = sameDialectDefault('mssql', a);
+    let redo = changes.def || (retype && hadDefault);
+    const missing = redo ? missingSequences(def) : [];
+    const hint = missing.length ? sequenceHint(table, a.name, missing, setDefault(table, a.name, def), notes) : undefined;
+    if (hint) {
+      // der bisherige Standardwert des Ziels bleibt; muss er für die Typänderung weg, kommt er danach wieder
+      redo = retype && hadDefault;
+      def = b.defaultValue ?? '';
+    }
     if (hadDefault && redo) out.push(dropDefaultMssql(table, a.name));
     const nullability = a.nullable ? 'NULL' : 'NOT NULL';
     if (retype || changes.nullable) out.push(end(`ALTER TABLE ${t} ALTER COLUMN ${col} ${a.dataType}${collate} ${nullability}`));
-    if (redo) {
-      const def = sameDialectDefault('mssql', a);
-      if (def) out.push(end(`ALTER TABLE ${t} ADD DEFAULT ${def} FOR ${col}`));
-    }
+    if (redo && def) out.push(setDefault(table, a.name, def));
+    if (hint) out.push(hint);
     return out;
   }
 
@@ -284,14 +446,18 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       const cb = bCols.get(key(ca.name));
       if (!cb) {
         details.push(`Spalte ${ca.name} fehlt im Ziel` + (!ca.nullable && !ca.defaultValue && !ca.autoIncrement ? ' (NOT NULL ohne Standardwert: bei vorhandenen Zeilen schlägt das Hinzufügen fehl)' : ''));
-        const column = columnSql(dialect, dialect, ca, ca.dataType, warnings, name, b.collation);
-        script.tables!.push(end(`ALTER TABLE ${t} ADD ${dialect === 'mssql' ? '' : 'COLUMN '}${column}`));
+        const { column, def } = withSequence(name, ca);
+        const definition = columnSql(dialect, dialect, column, column.dataType, warnings, name, b.collation);
+        const add = `ALTER TABLE ${t} ADD ${dialect === 'mssql' ? '' : 'COLUMN '}${definition}`;
+        const missing = def === undefined ? [] : missingSequences(def);
+        script.tables!.push(end(def === undefined || missing.length ? add : `${add} DEFAULT ${def}`));
+        if (missing.length) script.tables!.push(sequenceHint(name, ca.name, missing, setDefault(name, ca.name, def!), details));
         continue;
       }
       const changes = {
-        type: !sameType(ca.dataType, cb.dataType),
+        type: !sameType(plain(ca.dataType), plain(cb.dataType)),
         nullable: ca.nullable !== cb.nullable,
-        def: norm(ca.defaultValue ?? '') !== norm(cb.defaultValue ?? '') || (ca.onUpdate ?? '') !== (cb.onUpdate ?? ''),
+        def: norm(plain(ca.defaultValue ?? '')) !== norm(plain(cb.defaultValue ?? '')) || (ca.onUpdate ?? '') !== (cb.onUpdate ?? ''),
         // MySQL: die wirksame Sortierung zweier Textspalten; sonst die Abweichung von der Vorgabe
         // (berechnete Spalten in SQL Server folgen ihrem Ausdruck)
         collation:
@@ -308,7 +474,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       if (changes.def) parts.push(`Standard ${cb.defaultValue ?? '–'}${cb.onUpdate ? ` ON UPDATE ${cb.onUpdate}` : ''} → ${ca.defaultValue ?? '–'}${ca.onUpdate ? ` ON UPDATE ${ca.onUpdate}` : ''}`);
       if (changes.collation) parts.push(`Sortierung ${cb.collation ?? 'Vorgabe'} → ${ca.collation ?? 'Vorgabe'}`);
       if (ca.autoIncrement !== cb.autoIncrement) details.push(`Spalte ${ca.name}: Zähler/Identität unterschiedlich – nicht automatisch angepasst`);
-      if ((ca.generated ?? '') !== (cb.generated ?? '')) {
+      if (plain(ca.generated ?? '') !== plain(cb.generated ?? '')) {
         if (dialect === 'mysql') {
           parts.push(`berechnet: ${cb.generated ?? '–'} → ${ca.generated ?? '–'}`);
           changes.type = true;
@@ -319,7 +485,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       }
       if (!parts.length) continue;
       details.push(`Spalte ${ca.name}: ${parts.join(', ')}`);
-      script.tables!.push(...alterColumn(name, ca, cb, changes, b.collation));
+      script.tables!.push(...alterColumn(name, ca, cb, changes, b.collation, details));
     }
     for (const cb of b.columns) {
       if (aCols.has(key(cb.name))) continue;
@@ -335,7 +501,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       script.tables!.push(`-- ${commentText(`${name}: Primärschlüssel unterschiedlich, bitte von Hand anpassen`)}`);
     }
     // Indizes
-    const ixKey = (i: IndexInfo) => (i.definition ? `${i.unique}|${i.constraint ?? false}|${i.kind ?? ''}|${i.definition}` : `${i.unique}|${i.columns.map(key).join(',')}`);
+    const ixKey = (i: IndexInfo) => (i.definition ? `${i.unique}|${i.constraint ?? false}|${i.kind ?? ''}|${plain(i.definition)}` : `${i.unique}|${i.columns.map(key).join(',')}`);
     const ixText = (i: IndexInfo) => `${i.columns.join(', ')}${i.unique ? ', eindeutig' : ''}${i.where ? `, WHERE ${i.where}` : ''}${i.kind ? `, ${i.kind}` : ''}`;
     const bIx = new Map(b.indexes.filter((i) => !i.primary).map((i) => [key(i.name), i]));
     const aIx = new Map(a.indexes.filter((i) => !i.primary).map((i) => [key(i.name), i]));
@@ -382,7 +548,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       drops.fk.push(end(dropForeignKey(name, fb)));
     }
     // CHECK-Einschränkungen
-    const ckNorm = (k: CheckInfo) => k.expression.replace(/\s+/g, '').toLowerCase();
+    const ckNorm = (k: CheckInfo) => plain(k.expression).replace(/\s+/g, '').toLowerCase();
     const bCk = new Map((b.checks ?? []).map((k) => [key(k.name), k]));
     const aCk = new Map((a.checks ?? []).map((k) => [key(k.name), k]));
     for (const [k, ka] of aCk) {

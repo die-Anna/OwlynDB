@@ -107,6 +107,42 @@ const ddl: Record<SqlDialect, { src: string[]; dst: string[] }> = {
   },
 };
 
+/** Quell-Schema (public/dbo) und staging mit Sequenz-Standardwerten; artikel_nr gibt es nur in der Quelle */
+const sequences: Record<'postgres' | 'mssql', { ddl: string[]; after: string[] }> = {
+  postgres: {
+    ddl: [
+      "CREATE TYPE farbe AS ENUM ('rot', 'blau')",
+      "CREATE TYPE staging.farbe AS ENUM ('rot', 'blau')",
+      'CREATE SEQUENCE nummern',
+      'CREATE SEQUENCE artikel_nr',
+      'CREATE SEQUENCE staging.nummern',
+      "CREATE TABLE kunden (id serial PRIMARY KEY, f farbe DEFAULT 'rot')",
+      "CREATE TABLE staging.kunden (id serial PRIMARY KEY, f staging.farbe DEFAULT 'rot')",
+      "CREATE TABLE bestellungen (id int PRIMARY KEY, nr bigint NOT NULL DEFAULT nextval('nummern'), lauf int DEFAULT nextval('nummern'))",
+      "CREATE TABLE staging.bestellungen (id int PRIMARY KEY, nr int NOT NULL DEFAULT nextval('staging.nummern'), lauf int)",
+      "CREATE TABLE artikel (nr bigint DEFAULT nextval('artikel_nr'))",
+      'CREATE TABLE staging.artikel (nr int DEFAULT 5)',
+      'CREATE TABLE lieferanten (id serial PRIMARY KEY, name text)',
+    ],
+    after: ["INSERT INTO staging.bestellungen (id) VALUES (1)", "INSERT INTO staging.lieferanten (name) VALUES ('a')", 'INSERT INTO staging.kunden DEFAULT VALUES'],
+  },
+  mssql: {
+    ddl: [
+      'CREATE SEQUENCE dbo.nummern AS int START WITH 1',
+      'CREATE SEQUENCE dbo.artikel_nr AS int START WITH 1',
+      'CREATE SEQUENCE staging.nummern AS int START WITH 1',
+      'CREATE TABLE dbo.kunden (id int NOT NULL PRIMARY KEY DEFAULT (NEXT VALUE FOR dbo.nummern))',
+      'CREATE TABLE staging.kunden (id int NOT NULL PRIMARY KEY DEFAULT (NEXT VALUE FOR staging.nummern))',
+      'CREATE TABLE dbo.bestellungen (id int PRIMARY KEY, nr bigint NOT NULL DEFAULT (NEXT VALUE FOR dbo.nummern), lauf int DEFAULT (NEXT VALUE FOR dbo.nummern))',
+      'CREATE TABLE staging.bestellungen (id int PRIMARY KEY, nr int NOT NULL DEFAULT (NEXT VALUE FOR staging.nummern), lauf int)',
+      'CREATE TABLE dbo.artikel (nr bigint DEFAULT (NEXT VALUE FOR dbo.artikel_nr))',
+      'CREATE TABLE staging.artikel (nr int DEFAULT 5)',
+      'CREATE TABLE dbo.lieferanten (id int NOT NULL PRIMARY KEY DEFAULT (NEXT VALUE FOR dbo.nummern), name nvarchar(20))',
+    ],
+    after: ['INSERT INTO staging.bestellungen (id) VALUES (1)', "INSERT INTO staging.lieferanten (name) VALUES ('a')", 'INSERT INTO staging.kunden DEFAULT VALUES'],
+  },
+};
+
 const label = (i: CompareItem) => `${i.status}:${i.kind}:${i.name}`;
 
 async function main() {
@@ -274,6 +310,46 @@ async function main() {
       assert.ok(cols.columns.find((x) => x.name === 'code')?.collation, 'code ohne Sortierung');
       if (dialect === 'mysql') assert.equal(cols.columns.find((x) => x.name === 'code')?.comment, 'Artikelcode');
     });
+
+    if (dialect !== 'mysql') {
+      // Review 25.12.2026, #229
+      await step('Sequenz-Standardwerte: in zwei Schemas gleich; das Skript behält sie und zeigt auf die Sequenz des Ziels', async () => {
+        const s = sequences[dialect];
+        await run(t.admin, [
+          dialect === 'postgres'
+            ? 'DROP DATABASE IF EXISTS cmp_seq WITH (FORCE)'
+            : "IF DB_ID('cmp_seq') IS NOT NULL BEGIN ALTER DATABASE [cmp_seq] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [cmp_seq]; END",
+          'CREATE DATABASE cmp_seq',
+        ]);
+        await run('cmp_seq', ['CREATE SCHEMA staging', ...s.ddl]);
+        const seqReq = { source: { connectionId: c.id, database: 'cmp_seq', schema: t.schema }, target: { connectionId: c.id, database: 'cmp_seq', schema: 'staging' } };
+        const r = await m.compareSchemas(seqReq);
+        assert.deepEqual(r.items.map(label).sort(), ['different:table:artikel', 'different:table:bestellungen', 'onlySource:table:lieferanten']);
+        assert.match(r.items.find((i) => i.name === 'artikel')!.details.join(' | '), /Sequenz .*artikel_nr.* fehlt im Ziel/);
+        const script = compareScript(dialect, r.items, true);
+        assert.ok(!/^ALTER TABLE .* DROP DEFAULT/m.test(script), script);
+        const { sessionId } = await m.openSession(c.id, 'cmp_seq');
+        try {
+          const stmts = splitSql(script, dialect).map((x) => ({ sql: x.sql, offset: x.start }));
+          const rr = await m.runQuery(sessionId, stmts, 10);
+          const bad = rr.statements.find((x) => x.error);
+          assert.ok(!bad, `${bad?.sql}\n→ ${bad?.error}\n${script}`);
+        } finally {
+          await m.closeSession(sessionId);
+        }
+        // nur der Standardwert, dessen Sequenz fehlt, bleibt offen
+        const again = await m.compareSchemas(seqReq);
+        assert.deepEqual(again.items.map(label), ['different:table:artikel'], JSON.stringify(again.items, null, 1));
+        const def = async (table: string, column: string) =>
+          (await m.describeTable({ connectionId: c.id, database: 'cmp_seq', schema: 'staging', name: table, kind: 'table' })).columns.find((x) => x.name === column)?.defaultValue;
+        for (const [table, column] of [['kunden', 'id'], ['bestellungen', 'nr'], ['bestellungen', 'lauf'], ['lieferanten', 'id']]) {
+          assert.match(String(await def(table, column)), /(nextval\('staging\.|NEXT VALUE FOR \[staging\]\.)/, `${table}.${column}`);
+        }
+        await run('cmp_seq', s.after);
+        // SQL Server: der bisherige Standardwert übersteht die Typänderung, deren neuer Standardwert nicht geht
+        if (dialect === 'mssql') assert.equal(await def('artikel', 'nr'), '((5))');
+      });
+    }
 
     await step('verschiedene Datenbanktypen: abgelehnt', async () => {
       const other = await store.save({ name: 'x', dialect: dialect === 'mysql' ? 'postgres' : 'mysql', host: '127.0.0.1', port: 1, user: 'x', options: {} });

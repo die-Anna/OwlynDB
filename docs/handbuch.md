@@ -394,7 +394,11 @@ Rechts entsteht das **Abgleich-Skript**, das das Ziel wie die Quelle macht – i
 Ziel gibt) sind auskommentiert, bis du sie aktivierst; sie stehen in der Reihenfolge, die der Server zulässt (Fremdschlüssel, Indizes,
 Spalten, dann Routinen, Views und zuletzt ganze Tabellen – verweisende vor den Tabellen, auf die sie zeigen). SQL Server: gespeicherte
 `ALTER`-Texte werden zu `CREATE OR ALTER`, eine `DEFAULT`-Einschränkung wird vor einer Typänderung oder dem Löschen der Spalte
-entfernt. Indizes, die zu einer `UNIQUE`-Einschränkung gehören, laufen über `ALTER TABLE … CONSTRAINT`. Ausgeführt wird nichts von selbst: *Im Abfrage-Tab öffnen (Ziel)* legt das Skript
+entfernt. Indizes, die zu einer `UNIQUE`-Einschränkung gehören, laufen über `ALTER TABLE … CONSTRAINT`.
+Standardwerte mit Sequenz (`nextval`, `NEXT VALUE FOR`) übernimmt das Skript und zeigt dabei auf die Sequenz des Ziel-Schemas; neue
+`serial`-Spalten legt es als `serial` an. Sequenzen selbst vergleicht und erstellt es nicht: Fehlt eine im Ziel, stehen ein Hinweis und
+die auskommentierte Anweisung im Skript.
+Ausgeführt wird nichts von selbst: *Im Abfrage-Tab öffnen (Ziel)* legt das Skript
 in einen Abfrage-Tab auf dem Ziel. Nicht automatisch angepasst werden Änderungen an Primärschlüssel und Identität (sie stehen als Hinweis
 da); Spaltenreihenfolge und Kommentare zählen nicht als Unterschied.
 Verglichen wird auch die Sortierung (Kollation) der Spalten: bei MySQL/MariaDB die wirksame (zwischen MySQL und MariaDB mit

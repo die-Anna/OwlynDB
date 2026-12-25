@@ -36,6 +36,7 @@ import {
   erModelFrom,
   KILL_TEXT,
   MetaDriver,
+  SchemaNames,
   exportCell,
   FUNCTION_LOOKUP_TIMEOUT_MS,
   normalizeCell,
@@ -405,7 +406,47 @@ export class PostgresDriver implements MetaDriver {
     );
   }
 
-  async describeTable(database: string, schema: string, name: string): Promise<TableInfo> {
+  /**
+   * fn mit leerem search_path: dann nennt der Server bei allen Namen das Schema. SET LOCAL in einer Nur-Lese-Transaktion mit
+   * ROLLBACK – die Einstellung der Verbindung bleibt, auch bei Fehlern. fn bekommt einen Treiber, dessen q darin läuft.
+   */
+  private emptySearchPath<T>(database: string, fn: (d: PostgresDriver) => Promise<T>): Promise<T> {
+    return this.readOnly(database, async (client) => {
+      await client.query("SET LOCAL search_path = ''");
+      const d = Object.create(this) as PostgresDriver;
+      d.q = async <R>(_database: string | undefined, sql: string, params: unknown[] = []) => (await client.query(sql, params)).rows as R[];
+      return fn(d);
+    });
+  }
+
+  async schemaNames(database: string, schema: string): Promise<SchemaNames> {
+    const own = (cls: string, oid: string) => `NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = '${cls}'::regclass AND d.objid = ${oid} AND d.deptype = 'e')`;
+    const rows = await this.q<{ kind: string; schema: string; name: string }>(
+      database,
+      `SELECT 'object' AS kind, n.nspname AS schema, c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S') AND ${own('pg_class', 'c.oid')}
+       UNION ALL
+       SELECT 'object', n.nspname, p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = $1 AND ${own('pg_proc', 'p.oid')}
+       UNION ALL
+       -- ohne Zeilentypen von Tabellen und ohne die Array-Typen
+       SELECT 'type', n.nspname, t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+         LEFT JOIN pg_class c ON c.oid = t.typrelid
+        WHERE n.nspname = $1 AND (t.typtype IN ('e', 'd', 'r') OR (t.typtype = 'c' AND c.relkind = 'c')) AND ${own('pg_type', 't.oid')}
+       UNION ALL
+       SELECT 'sequence', n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'S'`,
+      [schema],
+    );
+    const of = (kind: string) => rows.filter((r) => r.kind === kind);
+    return {
+      objects: of('object').map((r) => r.name),
+      types: of('type').map((r) => r.name),
+      sequences: of('sequence').map((r) => ({ schema: r.schema, name: r.name })),
+    };
+  }
+
+  async describeTable(database: string, schema: string, name: string, qualified = false): Promise<TableInfo> {
+    if (qualified) return this.emptySearchPath(database, (d) => d.describeTable(database, schema, name));
     const columns = await this.columns(database, schema, name);
     const idx = await this.q<{ name: string; unique: boolean; primary: boolean; columns: string[]; con: boolean; method: string; pred: string | null; def: string }>(
       database,

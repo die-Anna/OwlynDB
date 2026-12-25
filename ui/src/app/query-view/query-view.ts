@@ -374,7 +374,9 @@ export class QueryView {
       this.resultIndex.set(0);
       this.pane.set(!r.results.length || r.statements.some((s) => s.error) ? 'messages' : 'result');
       this.inTransaction.set(!!r.inTransaction);
-      this.notice.set(r.messages.find((m) => /^Die Verbindung (war unterbrochen|wurde während)/.test(m)) ?? null);
+      // auch fehlende Werte (Elasticsearch SQL, mehrwertige Felder) sollen nicht hinter dem Reiter „Meldungen“ verschwinden
+      const loud = /^Die Verbindung (war unterbrochen|wurde während)|enthält mehrere Werte je Dokument/;
+      this.notice.set(r.messages.find((m) => loud.test(m)) ?? null);
       if (r.currentDatabase && r.currentDatabase !== this.database()) {
         this.database.set(r.currentDatabase);
         // der aktuelle Text – während des Laufs Getipptes nicht mit dem Stand von vorher überschreiben

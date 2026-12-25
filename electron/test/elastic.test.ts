@@ -4,7 +4,7 @@
    für HAProxy/SSH: docker compose -f dev/docker-compose.yml --profile tls up -d --no-deps haproxy ssh
    Aufruf: npm run test:elastic */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -528,6 +528,74 @@ async function server(t: Target) {
 
     const s = await d.openSession();
     const run = (sql: string, maxRows = 1000) => s.run(splitEs(sql).map((x) => ({ sql: x.sql, offset: x.start })), maxRows);
+
+    // Review 25.12.2026, #57
+    await step('SQL und mehrwertige Felder: Hinweis mit Feldnamen, Export mit Hinweis bzw. Abbruch ohne halbe Datei', async () => {
+      await admin.request('DELETE', 'mehrwert?ignore_unavailable=true');
+      const properties = { n: { type: 'integer' }, name: { type: 'keyword' }, tags: { type: 'keyword' } };
+      await admin.json('PUT', 'mehrwert', { mappings: { properties } });
+      // erst das 1401. Dokument hat zwei Werte: bei 1000 Zeilen je Seite liegt es auf der zweiten
+      const doc = (i: number) => ({ n: i, name: `k${i}`, tags: i === 1400 ? ['vip', 'gesperrt'] : ['vip'] });
+      const lines = Array.from({ length: 1500 }, (_, i) => `{"index":{}}\n${JSON.stringify(doc(i))}`);
+      await admin.request('POST', 'mehrwert/_bulk?refresh=true', lines.join('\n') + '\n', { ndjson: true, timeoutMs: 120_000 });
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'dbv-es-mw-'));
+      const store = new ConnectionStore(path.join(dir, 'c.json'), { encrypt: (x) => 'x' + x, decrypt: (x) => x.slice(1) });
+      let file = '';
+      const pick = { pickFile: async () => null, saveFile: async () => file };
+      const host = { ...pick, showInFolder: () => undefined, confirmHostKey: async () => true };
+      const m = new Manager(store, host, 0);
+      try {
+        const hint = /Das Feld „tags“ enthält mehrere Werte je Dokument; Elasticsearch SQL liefert davon nur einen/;
+        const one = await run('SELECT name, tags FROM mehrwert WHERE n = 1400');
+        assert.equal(one.statements[0].error, undefined);
+        assert.equal(one.results[0].rows.length, 1);
+        assert.equal(one.messages.length, 1);
+        assert.match(one.messages[0], hint);
+        // ein Fehler erst beim Weiterblättern: ebenfalls Hinweis
+        const all = await run('SELECT name, tags FROM mehrwert ORDER BY n', 2000);
+        assert.equal(all.results[0].rows.length, 1500);
+        assert.match(all.messages.join(), hint);
+        const without = await run('SELECT name FROM mehrwert WHERE n = 1400');
+        assert.deepEqual(without.results[0].rows, [['k1400']]);
+        assert.deepEqual(without.messages, []);
+
+        const notes: string[] = [];
+        let n = 0;
+        const note = (x: string) => notes.push(x);
+        const sink = { begin: async () => undefined, rows: async (b: unknown[]) => void (n += b.length), note };
+        await s.streamResult({ sql: 'SELECT name, tags FROM mehrwert WHERE n >= 1400', offset: 0 }, 0, sink);
+        assert.equal(n, 100);
+        assert.equal(notes.length, 1);
+        assert.match(notes[0], hint);
+
+        const c = await store.save({
+          name: 'es',
+          dialect: 'elasticsearch',
+          host: '127.0.0.1',
+          port: t.port,
+          user: t.user ?? '',
+          password: t.password ?? '',
+          options: t.secure ? { ssl: true, verifyServer: true, caFile: cert('ca.crt') } : {},
+        });
+        const { sessionId } = await m.openSession(c.id, (await m.listDatabases(c.id))[0]);
+        const exportAll = (sql: string) => m.exportQuery(sessionId, { sql, offset: 0 }, 0, { baseName: 'mw', format: 'csv' } as never);
+        file = path.join(dir, 'spaet.csv');
+        const late = /Feld „tags“ enthält mehrere Werte.*Abgebrochen nach 1.000 Zeilen/;
+        await rejects(exportAll('SELECT name, tags FROM mehrwert ORDER BY n'), late);
+        assert.deepEqual(readdirSync(dir).filter((f) => f.startsWith('spaet')), [], 'keine halbe Datei');
+        file = path.join(dir, 'frueh.csv');
+        const early = await exportAll('SELECT name, tags FROM mehrwert WHERE n >= 1400 ORDER BY n');
+        assert.equal(early?.rows, 100);
+        assert.match(early?.notes?.join() ?? '', hint);
+        file = path.join(dir, 'ohne.csv');
+        const plain = await exportAll('SELECT name FROM mehrwert ORDER BY n');
+        assert.equal(plain?.rows, 1500);
+        assert.equal(plain?.notes, undefined);
+      } finally {
+        await m.shutdown();
+        await admin.request('DELETE', 'mehrwert');
+      }
+    });
 
     await step('Abfrage-Tab, SQL: GROUP BY, abgeschnitten nach max. Zeilen (Cursor geschlossen)', async () => {
       const r = await run('SELECT ort, COUNT(*) AS n FROM kunden GROUP BY ort ORDER BY ort;');

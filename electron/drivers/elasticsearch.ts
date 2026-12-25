@@ -482,6 +482,22 @@ function sqlTable(p: SqlPage, maxRows: number): Set0 {
   return { columns: sqlColumns(p.columns ?? []), rows: p.rows.slice(0, maxRows).map((r) => r.map(esCell)), truncated: p.rows.length > maxRows || !!p.cursor };
 }
 
+/**
+ * Elasticsearch SQL lehnt Felder mit mehreren Werten ab („Arrays (returned by [tags]) are not supported“); nur der erste
+ * Treffer wird genannt. Liefert den Feldnamen, sonst undefined.
+ */
+export function multiValueField(e: unknown): string | undefined {
+  return e instanceof EsHttpError ? /Arrays \(returned by \[(.+?)\]\) are not supported/.exec(e.message)?.[1] : undefined;
+}
+
+/** Hinweis, wenn die Anweisung mit field_multi_value_leniency läuft: dann fehlen Werte */
+function multiValueNote(field: string): string {
+  return (
+    `Das Feld „${field}“ enthält mehrere Werte je Dokument; Elasticsearch SQL liefert davon nur einen (meist den ersten), ` +
+    'ebenso bei weiteren mehrwertigen Feldern. Vollständig stehen sie in der Index-Ansicht und in der Suche (_search).'
+  );
+}
+
 /** höchstens so viele keyword-Felder bekommen je Wort eine eigene wildcard-Abfrage ohne Groß/klein */
 const SEARCH_KEYWORD_FIELDS = 50;
 
@@ -1181,9 +1197,24 @@ export class ElasticDriver implements MetaDriver {
   }
 
   /** SQL über POST _sql: Seiten per Cursor bis maxRows, übriger Cursor wird geschlossen */
-  async sql(statement: string, maxRows: number, signal: AbortSignal): Promise<Set0> {
-    const fetch = Math.max(1, Math.min(maxRows, 1000));
-    let page = await this.client.json<SqlPage>('POST', '_sql?format=json', { query: statement, fetch_size: fetch, field_multi_value_leniency: true }, { signal, timeoutMs: 0 });
+  async sql(statement: string, maxRows: number, signal: AbortSignal): Promise<{ set: Set0; note?: string }> {
+    try {
+      return { set: await this.sqlRows(statement, maxRows, signal, false) };
+    } catch (e) {
+      // erst streng: nur wenn ein Feld mehrere Werte hat, läuft die Anweisung noch einmal nachsichtig – dann mit Hinweis
+      const field = multiValueField(e);
+      if (!field) throw e;
+      return { set: await this.sqlRows(statement, maxRows, signal, true), note: multiValueNote(field) };
+    }
+  }
+
+  private sqlFirstPage(statement: string, fetch: number, signal: AbortSignal, lenient: boolean): Promise<SqlPage> {
+    const body = { query: statement, fetch_size: fetch, ...(lenient ? { field_multi_value_leniency: true } : {}) };
+    return this.client.json<SqlPage>('POST', '_sql?format=json', body, { signal, timeoutMs: 0 });
+  }
+
+  private async sqlRows(statement: string, maxRows: number, signal: AbortSignal, lenient: boolean): Promise<Set0> {
+    let page = await this.sqlFirstPage(statement, Math.max(1, Math.min(maxRows, 1000)), signal, lenient);
     const columns = sqlColumns(page.columns ?? []);
     const rows: Cell[][] = page.rows.map((r) => r.map(esCell));
     try {
@@ -1202,17 +1233,34 @@ export class ElasticDriver implements MetaDriver {
 
   /** SQL-Ergebnis vollständig (Export): Seite für Seite über den Cursor */
   async sqlStream(statement: string, sink: RowSink, signal: AbortSignal): Promise<void> {
-    let page = await this.client.json<SqlPage>('POST', '_sql?format=json', { query: statement, fetch_size: 1000, field_multi_value_leniency: true }, { signal, timeoutMs: 0 });
-    try {
-      await sink.begin(sqlColumns(page.columns ?? []));
-      for (;;) {
-        if (page.rows.length) await sink.rows(page.rows.map((r) => r.map(esExportCell)));
-        if (!page.cursor) return;
-        page = await this.client.json<SqlPage>('POST', '_sql?format=json', { cursor: page.cursor }, { signal, timeoutMs: 0 });
+    let begun = false;
+    let sent = 0;
+    for (let lenient = false; ; lenient = true) {
+      let page: SqlPage | undefined;
+      try {
+        page = await this.sqlFirstPage(statement, 1000, signal, lenient);
+        if (!begun) await sink.begin(sqlColumns(page.columns ?? []));
+        begun = true;
+        for (;;) {
+          if (page.rows.length) await sink.rows(page.rows.map((r) => r.map(esExportCell)));
+          sent += page.rows.length;
+          if (!page.cursor) return;
+          page = await this.client.json<SqlPage>('POST', '_sql?format=json', { cursor: page.cursor }, { signal, timeoutMs: 0 });
+        }
+      } catch (e) {
+        if (page?.cursor) await this.client.json('POST', '_sql/close', { cursor: page.cursor }).catch(() => undefined);
+        const field = multiValueField(e);
+        if (!field || lenient) throw e;
+        // schon Zeilen weitergegeben: nicht von vorn, und nachsichtig weiter wäre stiller Verlust – abbrechen
+        if (sent) {
+          throw new Error(
+            `Das Feld „${field}“ enthält mehrere Werte je Dokument, Elasticsearch SQL kann davon nur einen liefern. ` +
+              `Abgebrochen nach ${sent.toLocaleString('de-CH')} Zeilen – ohne mehrwertige Felder in der SELECT-Liste läuft es durch; ` +
+              'vollständig stehen die Werte in der Index-Ansicht und in der Suche (_search).',
+          );
+        }
+        sink.note?.(multiValueNote(field));
       }
-    } catch (e) {
-      if (page.cursor) await this.client.json('POST', '_sql/close', { cursor: page.cursor }).catch(() => undefined);
-      throw e;
     }
   }
 
@@ -1329,7 +1377,9 @@ class EsSession implements Session {
             sets = r.sets;
             if (r.note) messages.push(`${req.method} ${req.path}: ${r.note}`);
           } else {
-            sets = [await this.driver.sql(st.sql, maxRows, this.abort.signal)];
+            const r = await this.driver.sql(st.sql, maxRows, this.abort.signal);
+            sets = [r.set];
+            if (r.note) messages.push(`${statements.length > 1 ? `${idx + 1} · ` : ''}SQL: ${r.note}`);
           }
           // mehrere Anweisungen: Reiter nach Anweisung nummerieren („2 · SQL“), sonst sind sie kaum zuzuordnen
           for (const set of sets) results.push({ statementIndex: idx, ...set, ...textCutFlag(set.rows), label: statements.length > 1 ? `${idx + 1} · ${set.label ?? 'Ergebnis'}` : set.label });

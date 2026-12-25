@@ -477,7 +477,11 @@ erscheint neben *SSH-Tunnel*).
 - **Abfrage-Tab:** Anfragen wie in der Kibana-Konsole – Zeile `GET kunden/_search`, darunter der JSON-Body (auch NDJSON für
   `_msearch`, Kommentare mit `#` oder `//`, `"""…"""`) – und SQL (`SELECT … FROM "kunden"`, über `POST _sql`) gemischt in einem
   Text. Treffer und Aggregationen erscheinen als Tabellen, daneben die ganze Antwort als JSON (bei `_cat` als Text); bei mehreren
-  Anweisungen sind die Reiter nummeriert. Große Ganzzahlen (lange IDs) bleiben exakt. `Umschalt+Alt+F` rückt JSON-Bodys ein, ohne
+  Anweisungen sind die Reiter nummeriert. Große Ganzzahlen (lange IDs) bleiben exakt.
+  Hat ein in SQL ausgewähltes Feld mehrere Werte je Dokument, kann Elasticsearch SQL davon nur einen liefern: OwlynDB zeigt das Ergebnis
+  dann mit einem Hinweis, der das Feld nennt. Der Export „alle Zeilen“ nennt es ebenfalls; fällt es erst nach den ersten 1000 Zeilen
+  auf, bricht er ab, ohne eine Datei zu schreiben. Vollständig stehen die Werte in der Tabellenansicht und in `_search`.
+  `Umschalt+Alt+F` rückt JSON-Bodys ein, ohne
   Werte zu ändern; `Strg+Leertaste` schlägt Indizes, Endpunkte, Felder und Query-DSL vor.
 - **Nur lesen:** GET und HEAD (außer `_refresh`, `_flush`, `_cache/clear`, `_forcemerge`, `_open`, `_close` – die ändern
   den Index auch per GET), POST nur an Such- und Lese-Endpunkte (`_search`, `_count`, `_sql`, `_msearch`, `_field_caps`,

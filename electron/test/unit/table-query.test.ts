@@ -50,6 +50,25 @@ test('F050/F049: PostgreSQL – NULLS LAST und FROM ONLY nur auf Wunsch', () => 
   assert.ok(!/NULLS/.test(m.sql));
 });
 
+// Review 25.12.2026, #29
+test('als Ausdruck gelesene Spalten werden über die Tabellenspalte sortiert, nicht über den gleichnamigen Alias', () => {
+  const d = {
+    ...mysqlDialect,
+    name: 'mssql' as const,
+    quote: (s: string) => `[${s}]`,
+    qualified: (db: string, sch: string, n: string) => `[${db}].[${sch}].[${n}]`,
+    selectExpr: (c: ColumnInfo) => (c.dataType === 'money' ? `CONVERT(varchar(50), [${c.name}], 2)` : undefined),
+  };
+  const object = { connectionId: '', database: 'db', schema: 'dbo', name: 'bestellungen', kind: 'table' as const };
+  const cols = [col('id', 'int'), col('betrag', 'money')];
+  const r = buildTableQuery(d, req({ object, sort: [{ column: 'betrag', dir: 'desc' }, { column: 'id', dir: 'asc' }] }), cols, false);
+  assert.match(r.sql, /CONVERT\(varchar\(50\), \[betrag\], 2\) AS \[betrag\]/);
+  assert.match(r.sql, /ORDER BY \[bestellungen\]\.\[betrag\] DESC, \[id\] ASC$/m);
+  // auch wenn nur bestimmte Spalten gelesen werden (Teilmenge)
+  const s = buildTableQuery(d, req({ object, sort: [{ column: 'betrag', dir: 'desc' }], columns: ['betrag'] }), cols, false);
+  assert.match(s.sql, /ORDER BY \[bestellungen\]\.\[betrag\] DESC$/m);
+});
+
 test('F047: riesige Texte werden für die Anzeige gekürzt und markiert', () => {
   const big = 'x'.repeat(TEXT_LIMIT + 1000);
   const v = normalizeCell(big) as string;

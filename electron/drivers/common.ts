@@ -913,14 +913,17 @@ export function buildTableQuery(
   const whereSql = where.length ? '\nWHERE ' + where.join('\n  AND ') : '';
   if (count) return { sql: `SELECT COUNT(*) AS cnt FROM ${from}${whereSql}`, params };
   const known = new Set(columns.map((c) => c.name));
+  const byName = new Map(columns.map((c) => [c.name, c]));
+  // als Ausdruck gelesene Spalte: ORDER BY mit Tabellenname, sonst träfe der bloße Name den gleichnamigen Alias im SELECT
+  // (SQL Server sortierte dann den Text: 10, 100, 9). Ohne Alias in FROM, damit die WHERE-Bedingung den Namen weiter kennt.
+  const sortColumn = (name: string) => (d.selectExpr?.(byName.get(name)!) ? `${d.quote(object.name)}.${d.quote(name)}` : d.quote(name));
   // NULLS LAST nur, wo es nötig ist: PostgreSQL stellt NULL bei DESC an den Anfang, MySQL und SQL Server ans Ende
   const order = req.sort
     .filter((s) => known.has(s.column))
-    .map((s) => `${d.quote(s.column)} ${s.dir === 'desc' ? 'DESC' : 'ASC'}${s.nulls && d.name === 'postgres' ? ` NULLS ${s.nulls.toUpperCase()}` : ''}`);
+    .map((s) => `${sortColumn(s.column)} ${s.dir === 'desc' ? 'DESC' : 'ASC'}${s.nulls && d.name === 'postgres' ? ` NULLS ${s.nulls.toUpperCase()}` : ''}`);
   const orderSql = order.length ? '\nORDER BY ' + order.join(', ') : '';
   // Teil-Dump: nur bestimmte Spalten (Schlüssel, Fremdschlüssel), nur bekannte Namen
   for (const c of req.columns ?? []) if (!known.has(c)) throw new Error(`Spalte ${c} gibt es in ${object.name} nicht.`);
-  const byName = new Map(columns.map((c) => [c.name, c]));
   const expr = (name: string) => {
     const c = byName.get(name);
     const e = c && d.selectExpr?.(c);

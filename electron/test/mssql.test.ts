@@ -185,6 +185,26 @@ async function main() {
     assert.match(r.sql, /CONVERT\(varchar\(50\), \[d\]\) AS \[d\]/);
   });
 
+  // Review 25.12.2026, #29
+  await step('Tabellenansicht sortiert money, numeric(18,0) und datetimeoffset nach dem Wert, auch beim Blättern', async () => {
+    await run(id, db, [
+      'CREATE TABLE sortiert (id numeric(18,0) PRIMARY KEY, betrag money NOT NULL, am datetimeoffset(0) NOT NULL)',
+      "INSERT INTO sortiert VALUES (9, 9, '2024-06-01 12:00:00 +05:00'), (10, 10, '2024-06-01 09:00:00 +00:00'), " +
+        "(100, 100, '2024-06-01 08:00:00 -02:00')",
+    ]);
+    const ids = async (column: string, extra: { limit?: number; offset?: number; where?: string } = {}) => {
+      const r = await m.fetchTable({ object: obj('sortiert'), limit: 10, offset: 0, sort: [{ column, dir: 'asc' }], ...extra });
+      return r.rows.map((x) => Number(x[0]));
+    };
+    assert.deepEqual(await ids('id'), [9, 10, 100]);
+    assert.deepEqual(await ids('betrag'), [9, 10, 100]);
+    // Zeitpunkte 07:00, 09:00 und 10:00 UTC
+    assert.deepEqual(await ids('am'), [9, 10, 100]);
+    assert.deepEqual(await ids('betrag', { limit: 2, offset: 1 }), [10, 100]);
+    // die Bedingung darf die Tabelle weiter beim Namen nennen
+    assert.deepEqual(await ids('id', { where: 'sortiert.id > 9' }), [10, 100]);
+  });
+
   await step('F062/F250/F061: freie Abfrage – Nachkommastellen bis 100 ns, real kurz, Hinweis bei gerundeten Dezimalzahlen', async () => {
     const [{ rows, messages }] = await run(id, db, ['SELECT d, dt, t, dto, r FROM p']);
     assert.equal(rows[0][1], '2024-06-01 10:00:00.1234567');

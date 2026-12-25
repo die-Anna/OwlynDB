@@ -394,6 +394,28 @@ async function server(name: Target) {
     });
   }
 
+  // Review 25.12.2026, #29
+  if (name === 'mssql') {
+    await step('letzte N nach numeric(18,0): die größten Werte, nicht die höchsten als Text', async () => {
+      await run(c.id, t.admin, [dropDb(d, 'sub_num'), dropDb(d, 'sub_num_dst'), 'CREATE DATABASE [sub_num]']);
+      await run(c.id, 'sub_num', ['CREATE TABLE beleg (id numeric(18,0) PRIMARY KEY)', 'INSERT INTO beleg VALUES (9), (10), (999999), (1000000)']);
+      const beleg: CopyRequest['source'] = {
+        ...source,
+        database: 'sub_num',
+        tables: [tbl('beleg')],
+        subset: [rule('beleg', { kind: 'last', count: 2, column: 'id' })],
+        // ohne Ersetzen: ein leeres anonymize wird abgelehnt
+        anonymize: undefined,
+      };
+      const s = await waitJob(
+        await m.startCopy({ source: beleg, targetConnectionId: c.id, targetDatabase: 'sub_num_dst', createDatabase: true, stopOnError: true, transaction: true }),
+      );
+      assert.equal(s.state, 'done', s.error);
+      assert.deepEqual((await column(c.id, 'sub_num_dst', 'SELECT CAST(id AS int) FROM beleg ORDER BY id')).map(Number), [999999, 1000000]);
+      await run(c.id, t.admin, [dropDb(d, 'sub_num'), dropDb(d, 'sub_num_dst')]);
+    });
+  }
+
   await run(c.id, t.admin, ['sub_src', 'sub_dst', 'sub_dst2', 'sub_dst3', 'sub_dst4'].map((db) => dropDb(d, db)));
 }
 

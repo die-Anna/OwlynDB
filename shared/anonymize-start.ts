@@ -1,6 +1,6 @@
 import type { DumpRequest } from './api-types';
 
-/** Anonymisieren: wann ein Dump bzw. Kopieren starten darf – ohne Oberfläche, damit es sich prüfen lässt */
+/** Anonymisieren im Dialog: wann gestartet werden darf, was noch vorzuschlagen ist – ohne Oberfläche, damit es sich prüfen lässt */
 export const ANON_NO_RULE =
   'Anonymisieren ist eingeschaltet, aber es gibt keine Regel. Regeln vorschlagen lassen, selbst anlegen oder Anonymisieren ausschalten.';
 export const ANON_LOADING = 'Vorschläge werden geladen …';
@@ -16,6 +16,16 @@ export interface AnonState {
   failed: string[];
   /** Zahl der Regeln in der Liste */
   rules: number;
+}
+
+export const tableKey = (t: { schema: string; name: string }): string => `${t.schema}\u0000${t.name}`;
+
+/**
+ * Tabellen, für die noch nie vorgeschlagen wurde (done: tableKey). Wer schon dran war, bleibt außen vor – sonst kämen
+ * gelöschte Regeln von selbst wieder.
+ */
+export function tablesWithoutSuggestion<T extends { schema: string; name: string }>(tables: T[], done: ReadonlySet<string>): T[] {
+  return tables.filter((t) => !done.has(tableKey(t)));
 }
 
 /** warum (noch) nicht gestartet werden darf; null = startklar */

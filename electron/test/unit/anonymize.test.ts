@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AnonRule, ForeignKeyInfo, TableInfo } from '../../../shared/api-types';
 import { suggestAnonRule } from '../../../shared/anonymize-rules';
-import { ANON_LOADING, ANON_NO_RULE, anonRequestProblem, anonStartProblem, type AnonState } from '../../../shared/anonymize-start';
+import {
+  ANON_LOADING,
+  ANON_NO_RULE,
+  anonRequestProblem,
+  anonStartProblem,
+  tableKey,
+  tablesWithoutSuggestion,
+  type AnonState,
+} from '../../../shared/anonymize-start';
 import { Anonymizer, ibanCheck, spreadRules, uniqueColumns } from '../../anonymize';
 
 const key = (n: number) => Buffer.alloc(32, n);
@@ -64,6 +72,17 @@ test('Auftrag: Anonymisieren gewünscht, aber ohne Regel wird abgelehnt', () => 
   assert.equal(anonRequestProblem({ data: true, anonymize: [rule] }), null);
   assert.equal(anonRequestProblem({ data: true }), null);
   assert.equal(anonRequestProblem({ data: false, anonymize: [] }), null);
+});
+
+// Review 25.12.2026, #202
+test('Vorschläge fehlen nur für neu dazugekommene Tabellen', () => {
+  const t = (name: string, schema = '') => ({ schema, name });
+  const done = new Set([tableKey(t('bestellungen')), tableKey(t('kunden', 'alt'))]);
+  assert.deepEqual(tablesWithoutSuggestion([t('bestellungen'), t('kunden'), t('artikel')], done), [t('kunden'), t('artikel')]);
+  // gleicher Name in einem anderen Schema ist eine andere Tabelle
+  assert.deepEqual(tablesWithoutSuggestion([t('kunden', 'alt'), t('kunden', 'neu')], done), [t('kunden', 'neu')]);
+  // schon vorgeschlagen (auch wenn die Regeln inzwischen gelöscht sind): nicht noch einmal
+  assert.deepEqual(tablesWithoutSuggestion([t('bestellungen')], done), []);
 });
 
 test('Zahlenspalten: gleich viele Stellen, passend zum Typ, gleichbleibend; leeren = 0 bzw. NULL', () => {

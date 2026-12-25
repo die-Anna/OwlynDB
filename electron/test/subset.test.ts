@@ -162,7 +162,8 @@ async function server(name: Target) {
     database: t.admin,
     options: d === 'mssql' ? { trustServerCertificate: true } : {},
   });
-  await run(c.id, t.admin, [dropDb(d, 'sub_src'), dropDb(d, 'sub_dst'), dropDb(d, 'sub_dst2'), dropDb(d, 'sub_dst3'), d === 'mssql' ? 'CREATE DATABASE [sub_src]' : 'CREATE DATABASE sub_src']);
+  await run(c.id, t.admin, [dropDb(d, 'sub_src'), dropDb(d, 'sub_dst'), dropDb(d, 'sub_dst2'), dropDb(d, 'sub_dst3'),
+    dropDb(d, 'sub_dst4'), d === 'mssql' ? 'CREATE DATABASE [sub_src]' : 'CREATE DATABASE sub_src']);
   await run(c.id, 'sub_src', sourceSql(d));
   const schema = SCHEMA[d];
   const tbl = (n: string) => ({ schema, name: n });
@@ -270,6 +271,31 @@ async function server(name: Target) {
     );
   });
 
+  // Review 25.12.2026, #202
+  await step('selbst gewählte Tabelle mit Personenspalten ohne Regel wird gemeldet, mit Regel nicht', async () => {
+    const copy = async (anonymize: CopyRequest['source']['anonymize']) => {
+      const r = await waitJob(
+        await m.startCopy({
+          source: { ...source, tables: ['land', 'kunde'].map(tbl), subset: undefined, anonymize },
+          targetConnectionId: c.id,
+          targetDatabase: 'sub_dst4',
+          createDatabase: true,
+          stopOnError: true,
+          transaction: d !== 'mysql',
+        }),
+      );
+      assert.equal(r.state, 'done', `${r.error ?? ''}\n${r.log.join('\n')}`);
+      await run(c.id, t.admin, [dropDb(d, 'sub_dst4')]);
+      return r.log;
+    };
+    const open = await copy([anon('kunde', 'name', 'name')]);
+    const warning =
+      'kunde: email, telefon, iban, strasse, geburt sehen nach Personendaten aus, haben aber keine Regel – geht unverändert mit.';
+    assert.ok(open.includes(warning), open.join(' | '));
+    const covered = await copy(source.anonymize);
+    assert.ok(!covered.some((l) => /keine Regel/.test(l)), covered.join(' | '));
+  });
+
   await step('abhängige Zeilen: Positionen der gewählten Bestellungen, Protokoll (ohne Schlüssel) der mitkommenden Kunden', async () => {
     const r = await waitJob(
       await m.startCopy({
@@ -340,7 +366,7 @@ async function server(name: Target) {
     });
   }
 
-  await run(c.id, t.admin, [dropDb(d, 'sub_src'), dropDb(d, 'sub_dst'), dropDb(d, 'sub_dst2'), dropDb(d, 'sub_dst3')]);
+  await run(c.id, t.admin, ['sub_src', 'sub_dst', 'sub_dst2', 'sub_dst3', 'sub_dst4'].map((db) => dropDb(d, db)));
 }
 
 async function main() {

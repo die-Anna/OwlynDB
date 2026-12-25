@@ -345,7 +345,10 @@ Rechtsklick im Baum:
 - **Anonymisieren:** Je Spalte gilt eine Regel: Name, Vor- oder Nachname, E-Mail (an `example.invalid`), Telefon (Vorwahl und
   Schreibweise bleiben), IBAN (gültige Prüfziffer, erfundene Bank), Strasse (PLZ und Ort bleiben), Geburtsdatum (das Jahr bleibt; auch
   als Text wie `23.07.1984`, `07/23/1984` oder `19840723`), Pseudonym oder leeren. Vorschläge kommen anhand der Spaltennamen, auch für
-  Tabellen, die per Fremdschlüssel ergänzt werden. In Zahlenspalten (z. B. Telefon als `bigint`) ersetzt jede Regel die Ziffern – gleich
+  Tabellen, die per Fremdschlüssel ergänzt werden. Tabellen, die später dazukommen, bekommen von selbst Vorschläge; gelöschte Regeln
+  kommen nur über „neu vorschlagen“ wieder. Spalten, die nach Personendaten aussehen und keine Regel haben, nennt das Protokoll des
+  Laufs.
+  In Zahlenspalten (z. B. Telefon als `bigint`) ersetzt jede Regel die Ziffern – gleich
   viele, nie mehr, als der Typ fasst; *leeren* setzt dort NULL bzw. 0. Binärspalten werden als Text ersetzt. Was sich nicht ersetzen
   lässt (z. B. ein Geburtsdatum in unbekanntem Format), wird geleert und im Protokoll gezählt – nie unverändert übernommen.
   Solange die Vorschläge geladen werden, lassen sich Dump und Kopie nicht starten. Ist „Personendaten ersetzen“ eingeschaltet und gibt

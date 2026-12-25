@@ -130,16 +130,19 @@ export async function writeDump(
       };
       for (const c of columns) anonNotes.push(`${c.label} → ${ANON_SHORT[c.rule]}`);
       progress.warnings.push(`Anonymisiert: ${anonNotes.join(', ')}.`, ...notes, ...forms);
-      // ergänzte Tabellen: Spalten, die nach Personendaten aussehen, aber keine Regel haben, gingen sonst still unverändert mit
+      // Spalten, die nach Personendaten aussehen, aber keine Regel haben, gingen sonst still unverändert mit (berechnete
+      // Spalten setzt der Server selbst)
       for (const t of tables) {
-        if (!added.has(tableId(t.schema, t.name))) continue;
-        const open = t.info.columns.filter((c) => !all.has(colId(t.schema, t.name, c.name)) && suggestAnonRule(t.name, c.name, c.dataType)).map((c) => c.name);
-        if (open.length) {
-          progress.warnings.push(
-            `${t.name} (ergänzt): ${open.join(', ')} ${open.length === 1 ? 'sieht nach Personendaten aus, hat' : 'sehen nach Personendaten aus, haben'} aber keine Regel – ` +
-              'geht unverändert mit. Auch für ergänzte Tabellen lassen sich im Dialog Regeln wählen.',
-          );
-        }
+        const open = t.info.columns
+          .filter((c) => !t.skip.has(c.name) && !all.has(colId(t.schema, t.name, c.name)) && suggestAnonRule(t.name, c.name, c.dataType))
+          .map((c) => c.name);
+        if (!open.length) continue;
+        const extra = added.has(tableId(t.schema, t.name));
+        progress.warnings.push(
+          `${t.name}${extra ? ' (ergänzt)' : ''}: ${open.join(', ')} ` +
+            `${open.length === 1 ? 'sieht nach Personendaten aus, hat' : 'sehen nach Personendaten aus, haben'} aber keine Regel – ` +
+            `geht unverändert mit.${extra ? ' Auch für ergänzte Tabellen lassen sich im Dialog Regeln wählen.' : ''}`,
+        );
       }
     }
     const q = (s: string) => quoteIdent(dst, s);

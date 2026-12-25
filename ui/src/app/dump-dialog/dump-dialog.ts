@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, effect, inject, Injectabl
 import { FormsModule } from '@angular/forms';
 import { DIALECT_LABEL, type AnonRule, type Dialect, type DumpRequest, type JobStatus, type RowRule, type TableInfo } from '../../../../shared/api-types';
 import { ANON_RULES, suggestAnonRule } from '../../../../shared/anonymize-rules';
-import { ANON_LOADING, anonStartProblem } from '../../../../shared/anonymize-start';
+import { ANON_LOADING, anonStartProblem, tableKey, tablesWithoutSuggestion } from '../../../../shared/anonymize-start';
 import { keyColumns } from '../../../../shared/sql-util';
 import { api, message } from '../core/api';
 import { AppState } from '../core/state';
@@ -97,7 +97,14 @@ export class DumpDialog {
   protected anonOn = signal(false);
   /** laufende Suchläufe nach Vorschlägen – solange welche laufen, startet nichts */
   private anonPending = signal(0);
-  protected readonly anonLoading = computed(() => this.anonPending() > 0);
+  protected readonly anonLoading = computed(
+    () =>
+      this.anonPending() > 0 || this.extraPending() || (this.anonOn() && this.content() !== 'structure' && this.anonMissing().length > 0),
+  );
+  /** Tabellen (tableKey), für die schon vorgeschlagen wurde – später dazugewählte bekommen von selbst Vorschläge */
+  private anonDone = signal<ReadonlySet<string>>(new Set<string>());
+  /** die per Fremdschlüssel ergänzten Tabellen werden noch ermittelt */
+  private extraPending = signal(false);
   /** Tabellen (itemKey), deren Spalten sich beim letzten Suchen nicht laden ließen */
   private anonFailed = signal<ReadonlySet<string>>(new Set<string>());
   protected anonItems = signal<AnonItem[]>([]);
@@ -132,6 +139,7 @@ export class DumpDialog {
     ...this.selectedTables().map((i) => ({ schema: i.schema, name: i.name, added: false })),
     ...(this.partial() && this.addReferenced() ? this.extraTables().map((t) => ({ ...t, added: true })) : []),
   ]);
+  private readonly anonMissing = computed(() => tablesWithoutSuggestion(this.anonTables(), this.anonDone()));
   /** warum mit „Personendaten ersetzen“ (noch) nicht gestartet werden darf; null = startklar */
   private readonly anonProblem = computed(() =>
     anonStartProblem({
@@ -139,7 +147,7 @@ export class DumpDialog {
       on: this.anonOn(),
       loading: this.anonLoading(),
       failed: this.anonTables()
-        .filter((t) => this.anonFailed().has(this.itemKey(t)))
+        .filter((t) => this.anonFailed().has(tableKey(t)))
         .map((t) => this.label(t)),
       rules: this.anonItems().length,
     }),
@@ -181,6 +189,8 @@ export class DumpDialog {
         this.loading.set(false);
         this.anonPending.set(0);
         this.anonFailed.set(new Set<string>());
+        this.anonDone.set(new Set<string>());
+        this.extraPending.set(false);
         this.starting.set(false);
         if (!t) return;
         const d = this.state.dialect(t.connectionId);
@@ -210,11 +220,20 @@ export class DumpDialog {
       this.selectedTables();
       untracked(() => {
         const run = ++this.extraRun;
+        this.extraPending.set(on);
         if (!on) return this.extraTables.set([]);
         void this.referencedTables().then((list) => {
-          if (run === this.extraRun) this.extraTables.set(list);
+          if (run !== this.extraRun) return;
+          this.extraTables.set(list);
+          this.extraPending.set(false);
         });
       });
+    });
+    // neu dazugekommene Tabellen (Auswahl bzw. ergänzte) bekommen Vorschläge, solange „Personendaten ersetzen“ an ist
+    effect(() => {
+      if (!this.anonOn() || this.content() === 'structure') return;
+      const missing = this.anonMissing();
+      if (missing.length) untracked(() => void this.suggest(missing));
     });
   }
 
@@ -387,9 +406,10 @@ export class DumpDialog {
 
   // ---------- Anonymisieren ----------
 
-  protected async toggleAnon(on: boolean) {
+  protected toggleAnon(on: boolean) {
+    // bewusst neu eingeschaltet und keine Regel da: wieder für alle Tabellen vorschlagen (das stößt der Effekt an)
+    if (on && !this.anonItems().length) this.anonDone.set(new Set<string>());
     this.anonOn.set(on);
-    if (on && !this.anonItems().length) await this.suggest();
   }
 
   /**
@@ -422,21 +442,39 @@ export class DumpDialog {
     return this.anonTables().some((t) => t.added && t.schema === a.schema && t.name === a.table);
   }
 
-  /** Vorschläge anhand der Spaltennamen für die gewählten und die ergänzten Tabellen; vorhandene Einträge bleiben */
-  protected async suggest() {
+  /** vor dem Suchen merken – sonst stieße der Effekt dieselben Tabellen noch einmal an */
+  private markSuggested(tables: { schema: string; name: string }[]) {
+    this.anonDone.update((s) => new Set([...s, ...tables.map(tableKey)]));
+    this.anonFailed.update((s) => {
+      const next = new Set(s);
+      for (const t of tables) next.delete(tableKey(t));
+      return next;
+    });
+  }
+
+  /**
+   * Vorschläge anhand der Spaltennamen; vorhandene Einträge bleiben. only = nur diese Tabellen, sonst alle gewählten und
+   * ergänzten („neu vorschlagen“, dabei kommen auch gelöschte Regeln wieder)
+   */
+  protected async suggest(only?: { schema: string; name: string }[]) {
     const target = this.svc.target();
     if (!target) return;
     this.anonPending.update((n) => n + 1);
-    this.anonFailed.set(new Set<string>());
+    if (only) this.markSuggested(only);
     try {
       const found: AnonItem[] = [];
-      const extra = await this.referencedTables();
-      if (this.stale(target)) return;
-      this.extraTables.set(extra);
-      for (const t of [...this.selectedTables(), ...extra]) {
+      let tables = only;
+      if (!tables) {
+        const extra = await this.referencedTables();
+        if (this.stale(target)) return;
+        this.extraTables.set(extra);
+        tables = [...this.selectedTables(), ...extra];
+        this.markSuggested(tables);
+      }
+      for (const t of tables) {
         const info = await this.loadInfo(t.schema, t.name);
         if (this.stale(target)) return;
-        if (!info) this.anonFailed.update((s) => new Set(s).add(this.itemKey(t)));
+        if (!info) this.anonFailed.update((s) => new Set(s).add(tableKey(t)));
         for (const c of info?.columns ?? []) {
           const rule = suggestAnonRule(t.name, c.name, c.dataType);
           if (rule) found.push({ schema: t.schema, table: t.name, column: c.name, type: c.dataType, rule });

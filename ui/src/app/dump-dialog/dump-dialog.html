@@ -373,7 +373,8 @@
               <app-icon name="download" /> Dump speichern …
             </button>
           } @else if (t.mode === 'copy') {
-            <button type="submit" class="btn primary" [disabled]="starting() || loading() || !selected().length || targetDbs() === null || !!copyProblem() || !!anonWait()">
+            <button type="submit" class="btn primary"
+              [disabled]="starting() || loading() || !selected().length || targetDbs() === null || !!copyProblem() || !!anonWait()">
               <app-icon name="copy" /> Kopieren
             </button>
           } @else {

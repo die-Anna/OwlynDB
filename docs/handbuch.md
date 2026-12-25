@@ -386,8 +386,10 @@ Rechtsklick auf eine Datenbank bzw. ein Schema → **Schema vergleichen …** ö
 (gleicher Datenbanktyp, auch über zwei Verbindungen – z. B. Prod gegen Test), dann *Vergleichen*. Verglichen werden Tabellen (Spalten
 mit Typ, NULL, Standardwert, berechnetem Ausdruck und MySQL `ON UPDATE`, Primärschlüssel, Indizes samt Eigenschaften, Fremdschlüssel
 samt `ON DELETE`/`ON UPDATE`, CHECK-Einschränkungen), Views und Routinen. Vergleicht man zwei Schemas (etwa `public` gegen
-`staging`), schreibt das Skript Routinen, Trigger und Views auf das Ziel-Schema um – SQL Server auch die Verweise im Rumpf –, und der
-Textvergleich lässt den Schemanamen außen vor.
+`staging`), schreibt das Skript Routinen, Trigger und Views auf das Ziel-Schema um, bei PostgreSQL und SQL Server auch die Verweise im
+Rumpf, und der Textvergleich lässt den Schemanamen außen vor. PostgreSQL: Rümpfe von Funktionen, die als Zeichenkette gespeichert sind
+(`AS $$ … $$`), bleiben, wie sie sind; fehlt ein eigener Typ im Ziel-Schema, verweist das Skript weiter auf den der Quelle und meldet
+das.
 
 Rechts entsteht das **Abgleich-Skript**, das das Ziel wie die Quelle macht – in einer Reihenfolge, die Abhängigkeiten berücksichtigt
 (alte Fremdschlüssel/Indizes weg, Tabellen, neue Indizes/Fremdschlüssel, Views, Routinen). Löschungen (Spalten und Objekte, die es nur im

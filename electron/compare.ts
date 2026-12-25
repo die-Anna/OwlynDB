@@ -577,11 +577,17 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
   const viewsOf = (list: typeof srcObjs) => new Map(list.filter((o) => o.kind === 'view').map((o) => [key(o.name), o.name]));
   const sv = viewsOf(srcObjs);
   const dv = viewsOf(dstObjs);
+  // PostgreSQL mit Schema bei allen Namen gelesen und die Quelle aufs Ziel-Schema umgeschrieben, auch im Rumpf
+  const srcView = async (name: string) => {
+    const ddl = await src.driver.getDdl(src.database, src.schema, name, 'view', true);
+    return dialect === 'postgres' ? toTarget(ddl) : ddl;
+  };
+  const dstView = (name: string) => dst.driver.getDdl(dst.database, dst.schema, name, 'view', true);
   /** View-Text ohne Merkmale der jeweiligen Seite (MySQL: DEFINER und Datenbankname; PostgreSQL und SQL Server: Schema) */
   const viewText = (ddl: string, side: CompareSideDriver) => {
     let s = ddl.trim().replace(/;\s*$/, '');
     if (dialect === 'mysql') s = s.replace(/\s+DEFINER\s*=\s*\S+@\S+/i, '').replace(new RegExp('`' + escape(side.database) + '`\\.', 'g'), '');
-    else s = withoutSchema(dialect, s, side.schema);
+    else s = dialect === 'postgres' ? plain(s) : withoutSchema(dialect, s, side.schema);
     return s;
   };
   const isMat = (ddl: string) => /^\s*CREATE\s+MATERIALIZED\s+VIEW/i.test(ddl);
@@ -613,13 +619,13 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
     const d = dv.get(k);
     try {
     if (s && !d) {
-      const ddl = await src.driver.getDdl(src.database, src.schema, s, 'view');
+      const ddl = await srcView(s);
       viewItems.push({ kind: 'view', name: s, status: 'onlySource', details: ['nur in der Quelle'], script: { views: viewScript(ddl, s) }, ddl });
     } else if (!s && d) {
-      const ddl = await dst.driver.getDdl(dst.database, dst.schema, d, 'view');
+      const ddl = await dstView(d);
       viewItems.push({ kind: 'view', name: d, status: 'onlyTarget', details: ['nur im Ziel'], script: { drop: [end(`DROP ${isMat(ddl) ? 'MATERIALIZED ' : ''}VIEW ${full(d)}`)] }, ddl });
     } else {
-      const [a, b] = await Promise.all([src.driver.getDdl(src.database, src.schema, s!, 'view'), dst.driver.getDdl(dst.database, dst.schema, d!, 'view')]);
+      const [a, b] = await Promise.all([srcView(s!), dstView(d!)]);
       if (norm(viewText(a, src)) === norm(viewText(b, dst))) same++;
       else {
         const kinds = isMat(a) !== isMat(b) ? [`${isMat(b) ? 'materialisiert' : 'gewöhnlich'} → ${isMat(a) ? 'materialisiert' : 'gewöhnlich'}`] : [];
@@ -642,7 +648,15 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
   const rKey = (r: RoutineInfo) => `${r.kind}|${key(r.name)}|${r.args ?? ''}|${key(r.table ?? '')}`;
   const srm = new Map(sr.map((r) => [rKey(r), r]));
   const drm = new Map(dr.map((r) => [rKey(r), r]));
-  const routineText = (ddl: string, side: CompareSideDriver) => (dialect === 'mysql' ? ddl.replace(/\s+DEFINER\s*=\s*\S+@\S+/i, '') : withoutSchema(dialect, ddl, side.schema));
+  const routineText = (ddl: string, side: CompareSideDriver) => {
+    if (dialect === 'mysql') return ddl.replace(/\s+DEFINER\s*=\s*\S+@\S+/i, '');
+    return dialect === 'postgres' ? plain(ddl) : withoutSchema(dialect, ddl, side.schema);
+  };
+  // Trigger („ON tabelle“) und SQL-Rümpfe (BEGIN ATOMIC) hängen wie Views am search_path; Zeichenketten-Rümpfe bleiben, wie sie sind
+  const srcRoutine = async (r: RoutineInfo) => {
+    const ddl = await src.driver.routineDdl(src.database, src.schema, r, true);
+    return dialect === 'postgres' ? toTarget(ddl) : ddl;
+  };
   const routineScript = (r: RoutineInfo, ddl: string): string => {
     const schema = dialect === 'mysql' ? '' : dst.schema;
     if (dialect === 'mssql') return editorScript('mssql', schema, r, rewriteRefs('mssql', rewriteHead('mssql', createOrAlter(ddl), src.schema, dst.schema), src.schema, dst.schema)).trimEnd();
@@ -673,12 +687,12 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
     const base = (r: RoutineInfo) => ({ kind: r.kind, name: r.name, ...(r.table ? { table: r.table } : {}), ...(r.args !== undefined ? { args: r.args } : {}) });
     try {
       if (s && !d) {
-        const ddl = await src.driver.routineDdl(src.database, src.schema, s);
+        const ddl = await srcRoutine(s);
         items.push({ ...base(s), status: 'onlySource', details: ['nur in der Quelle'], script: { routines: [routineScript(s, ddl)] } });
       } else if (!s && d) {
         items.push({ ...base(d), status: 'onlyTarget', details: ['nur im Ziel'], script: { drop: [dropRoutine(d)] } });
       } else {
-        const [a, b] = await Promise.all([src.driver.routineDdl(src.database, src.schema, s!), dst.driver.routineDdl(dst.database, dst.schema, d!)]);
+        const [a, b] = await Promise.all([srcRoutine(s!), dst.driver.routineDdl(dst.database, dst.schema, d!, true)]);
         if (norm(routineText(a, src)) === norm(routineText(b, dst))) same++;
         else items.push({ ...base(s!), status: 'different', details: ['Text unterschiedlich'], script: { routines: [routineScript(s!, a)] } });
       }

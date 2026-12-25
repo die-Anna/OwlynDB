@@ -159,7 +159,7 @@ export interface MetaDriver {
    */
   searchObjects(database: string | null, pattern: string, limit: number): Promise<SearchHit[]>;
   /** CREATE-Anweisung der Routine, wie die Datenbank sie liefert (ohne Trennzeichen am Ende) */
-  routineDdl(database: string, schema: string, r: RoutineInfo): Promise<string>;
+  routineDdl(database: string, schema: string, r: RoutineInfo, qualified?: boolean): Promise<string>;
   /** qualified (PostgreSQL, für den Schema-Vergleich): in allen Ausdrücken und Typen steht das Schema, unabhängig vom search_path */
   describeTable(database: string, schema: string, name: string, qualified?: boolean): Promise<TableInfo>;
   /** MySQL/MariaDB: kennt der Server diese Sortierung? */
@@ -168,7 +168,7 @@ export interface MetaDriver {
   schemaNames?(database: string, schema: string): Promise<SchemaNames>;
   /** Tabellen (ohne Views) mit Spalten und Fremdschlüsseln – in wenigen Katalog-Abfragen statt je Tabelle */
   erModel(database: string, schema: string): Promise<ErModel>;
-  getDdl(database: string, schema: string, name: string, kind: ObjectKind): Promise<string>;
+  getDdl(database: string, schema: string, name: string, kind: ObjectKind, qualified?: boolean): Promise<string>;
   fetchTable(req: TableDataRequest): Promise<TableDataResult>;
   countTable(req: TableDataRequest): Promise<number>;
   completionInfo(database: string): Promise<CompletionInfo>;

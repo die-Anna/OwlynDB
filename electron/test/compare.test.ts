@@ -351,6 +351,69 @@ async function main() {
       });
     }
 
+    if (dialect === 'postgres') {
+      // Review 25.12.2026, #230
+      await step('anderes Ziel-Schema: Views, Trigger und SQL-Rümpfe lesen das Ziel-Schema, nicht die Quelle', async () => {
+        await run(t.admin, ['DROP DATABASE IF EXISTS cmp_view WITH (FORCE)', 'CREATE DATABASE cmp_view']);
+        const table = (s: string) => `CREATE TABLE ${s}.kunden (id int PRIMARY KEY, name text)`;
+        await run('cmp_view', [
+          'CREATE SCHEMA staging',
+          table('public'),
+          table('staging'),
+          "INSERT INTO public.kunden VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+          "INSERT INTO staging.kunden VALUES (1, 'x')",
+          'CREATE VIEW public.v_k AS SELECT id, name FROM public.kunden',
+          'CREATE MATERIALIZED VIEW public.mv_k AS SELECT id FROM public.kunden',
+          'CREATE UNIQUE INDEX mv_k_id ON public.mv_k (id)',
+          'CREATE VIEW public.v_alt AS SELECT id FROM public.kunden',
+          'CREATE VIEW staging.v_alt AS SELECT id FROM public.kunden',
+          'CREATE FUNCTION public.f_anzahl() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT count(*) FROM public.kunden; END',
+          'CREATE FUNCTION public.f_trg() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$',
+          'CREATE TRIGGER tg BEFORE UPDATE ON public.kunden FOR EACH ROW EXECUTE FUNCTION public.f_trg()',
+        ]);
+        const side = (schema: string) => ({ connectionId: c.id, database: 'cmp_view', schema });
+        const rows = async (sql: string) => {
+          const { sessionId } = await m.openSession(c.id, 'cmp_view');
+          try {
+            const r = await m.runQuery(sessionId, [{ sql, offset: 0 }], 10);
+            assert.ok(!r.statements[0].error, r.statements[0].error);
+            return String(r.results[0]?.rows[0]?.[0]);
+          } finally {
+            await m.closeSession(sessionId);
+          }
+        };
+        const apply = async (from: string, to: string) => {
+          const r = await m.compareSchemas({ source: side(from), target: side(to) });
+          const script = compareScript(dialect, r.items, true);
+          const { sessionId } = await m.openSession(c.id, 'cmp_view');
+          try {
+            const rr = await m.runQuery(sessionId, splitSql(script, dialect).map((x) => ({ sql: x.sql, offset: x.start })), 10);
+            const bad = rr.statements.find((x) => x.error);
+            assert.ok(!bad, `${bad?.sql}\n→ ${bad?.error}`);
+          } finally {
+            await m.closeSession(sessionId);
+          }
+          const again = await m.compareSchemas({ source: side(from), target: side(to) });
+          assert.deepEqual(again.items.map((i) => `${label(i)}: ${i.details.join('; ')}`), []);
+          return r.items.map(label).sort();
+        };
+        // die von Hand angelegte View in staging liest public: verschieden
+        const items = await apply('public', 'staging');
+        assert.ok(items.includes('different:view:v_alt'), items.join(', '));
+        for (const v of ['v_k', 'mv_k', 'v_alt']) assert.equal(await rows(`SELECT count(*) FROM staging.${v}`), '1', v);
+        assert.equal(await rows('SELECT staging.f_anzahl()'), '1');
+        const triggers = "SELECT string_agg(tgrelid::regclass::text || ' ' || tgfoid::regproc::text, ', ' ORDER BY 1) FROM pg_trigger WHERE tgname = 'tg'";
+        assert.equal(await rows(`SELECT count(*) FROM pg_trigger WHERE tgname = 'tg' AND tgrelid = 'staging.kunden'::regclass AND tgfoid = 'staging.f_trg'::regproc`), '1', await rows(triggers));
+        // umgekehrt: das Quell-Schema liegt nicht im search_path
+        await run('cmp_view', ['DROP VIEW public.v_k', 'DROP FUNCTION public.f_anzahl()']);
+        await apply('staging', 'public');
+        assert.equal(await rows('SELECT count(*) FROM public.v_k'), '3');
+        assert.equal(await rows('SELECT public.f_anzahl()'), '3');
+        // die Katalogabfragen haben den search_path nicht verstellt
+        assert.equal(await rows('SHOW search_path'), '"$user", public');
+      });
+    }
+
     await step('verschiedene Datenbanktypen: abgelehnt', async () => {
       const other = await store.save({ name: 'x', dialect: dialect === 'mysql' ? 'postgres' : 'mysql', host: '127.0.0.1', port: 1, user: 'x', options: {} });
       await assert.rejects(m.compareSchemas({ ...req, target: { ...req.target, connectionId: other.id } }), /desselben Typs/);

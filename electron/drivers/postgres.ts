@@ -634,8 +634,9 @@ export class PostgresDriver implements MetaDriver {
     return rows.map((r) => searchHit(db, r.schema, r.kind, r.name, r.extra, r.type, r.okind));
   }
 
-  async routineDdl(database: string, schema: string, r: RoutineInfo): Promise<string> {
+  async routineDdl(database: string, schema: string, r: RoutineInfo, qualified = false): Promise<string> {
     if (r.kind === 'trigger') {
+      if (qualified) return this.emptySearchPath(database, (d) => d.routineDdl(database, schema, r));
       const [x] = await this.q<{ def: string }>(
         database,
         `SELECT pg_get_triggerdef(t.oid, true) AS def
@@ -646,17 +647,23 @@ export class PostgresDriver implements MetaDriver {
       if (!x) throw new Error(`Trigger ${r.name} nicht gefunden.`);
       return x.def;
     }
-    const [x] = await this.q<{ def: string }>(
+    const [x] = await this.q<{ oid: number; def: string }>(
       database,
-      `SELECT pg_get_functiondef(p.oid) AS def FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      `SELECT p.oid, pg_get_functiondef(p.oid) AS def FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = $1 AND p.proname = $2 AND pg_get_function_identity_arguments(p.oid) = $3`,
       [schema, r.name, r.args ?? ''],
     );
     if (!x) throw new Error(`${r.name} nicht gefunden.`);
+    // r.args nennt die Typen wie im normalen search_path: gesucht wird darum dort, gelesen dann über die OID
+    if (qualified) {
+      const sql = 'SELECT pg_get_functiondef($1::oid) AS def';
+      return this.emptySearchPath(database, async (d) => (await d.q<{ def: string }>(database, sql, [x.oid]))[0].def.trimEnd());
+    }
     return x.def.trimEnd();
   }
 
-  async getDdl(database: string, schema: string, name: string, kind: ObjectKind): Promise<string> {
+  async getDdl(database: string, schema: string, name: string, kind: ObjectKind, qualified = false): Promise<string> {
+    if (qualified) return this.emptySearchPath(database, (d) => d.getDdl(database, schema, name, kind));
     const target = `${quote(schema)}.${quote(name)}`;
     if (kind === 'view') {
       const [r] = await this.q<{ def: string; kind: string; reloptions: unknown; populated: boolean; idx: unknown }>(

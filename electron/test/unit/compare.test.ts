@@ -63,6 +63,23 @@ test('SQL Server: Typänderung mit Sequenz-Standardwert legt die DEFAULT-Einschr
   assert.match(item.script.tables!.join('\n'), /ADD DEFAULT \(NEXT VALUE FOR \[dbo\]\.\[nummern\]\) FOR \[nr\]/);
 });
 
+// Review 25.12.2026, #230
+test('PostgreSQL-Views: qualifiziert gelesen, der Rumpf zieht mit ins Ziel-Schema um', async () => {
+  const views = (defs: Record<string, string>): MetaDriver =>
+    ({
+      ...fake({}, { objects: ['kunden', 'v_k'] }),
+      listObjects: async () => Object.keys(defs).map((name) => ({ name, kind: 'view' })),
+      // unqualifiziert, wie der Server es bei „public“ im search_path liefert, wenn niemand qualifiziert liest
+      getDdl: async (_db: string, schema: string, name: string, _kind: string, qualified?: boolean) =>
+        `CREATE OR REPLACE VIEW "${schema}"."${name}" AS\n SELECT id FROM ${qualified || schema !== 'public' ? `${defs[name]}.` : ''}kunden`,
+    }) as unknown as MetaDriver;
+  const created = await compare('postgres', views({ v_k: 'public' }), views({}));
+  assert.deepEqual(created.items[0].script.views, ['CREATE OR REPLACE VIEW staging.v_k AS\n SELECT id FROM staging.kunden;']);
+  assert.equal((await compare('postgres', views({ v_k: 'public' }), views({ v_k: 'staging' }))).same, 1);
+  // eine View im Ziel, die noch die Tabellen der Quelle liest, ist verschieden
+  assert.equal((await compare('postgres', views({ v_k: 'public' }), views({ v_k: 'public' }))).items[0]?.status, 'different');
+});
+
 // Review 25.12.2026, #229
 test('Neue Tabelle mit Sequenz-Standardwert: eigene Sequenz als serial, fremde als SET DEFAULT', async () => {
   const src = fake(

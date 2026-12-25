@@ -77,6 +77,18 @@ export async function writeDump(
     };
     for (const t of req.tables) await add(t);
     if (same && dst === 'mysql' && req.structure && knowsCollation) await dropUnknownCollations(tables, knowsCollation, progress.warnings);
+    // PostgreSQL: eigene Sortierungen (mit Schema) legt der Dump nicht an – im leeren Ziel scheiterte sonst die Tabelle
+    if (same && dst === 'postgres' && req.structure) {
+      for (const t of tables) {
+        const columns = t.info.columns.map((c) => {
+          if (!ownCollation(c.collation)) return c;
+          const { collation, ...rest } = c;
+          progress.warnings.push(`${t.name}.${c.name}: eigene Sortierung ${collation} nicht übernommen.`);
+          return rest;
+        });
+        t.info = { ...t.info, columns };
+      }
+    }
 
     // Teilmenge: Tabellen, auf die verwiesen wird, ergänzen (nur die nötigen Zeilen); dann planen, welche Zeilen mitkommen
     const rules = new Map((req.subset ?? []).map((s) => [tableId(s.schema, s.name), s.rule]));
@@ -505,6 +517,14 @@ async function dropUnknownCollations(
 }
 
 /**
+ * PostgreSQL: Sortierung mit Schema davor (schema.name), also eine selbst angelegte. Ein Punkt im Namen selbst zählt nicht:
+ * Sortierungen aus pg_catalog heißen auf vielen Servern "de_DE.utf8".
+ */
+export function ownCollation(collation: string | undefined): boolean {
+  return !!collation && /^(?:"(?:[^"]|"")*"|[^".]+)[.](?:"(?:[^"]|"")*"|[^".]+)$/.test(collation);
+}
+
+/**
  * Spaltendefinition für CREATE/ALTER TABLE (Name, Typ, Sortierung, Zähler, NULL, Standardwert, berechneter Ausdruck).
  * tableCollation (MySQL): Vorgabe der Zieltabelle – dieselbe Sortierung wird nicht wiederholt.
  */
@@ -520,7 +540,7 @@ export function columnSql(
   const q = (s: string) => quoteIdent(dst, s);
   const same = src === dst;
   let line = `${q(c.name)} ${type}`;
-  if (same && dst === 'mysql' && c.collation && c.collation !== tableCollation) {
+  if (same && c.collation && c.collation !== tableCollation) {
     line += `${c.charset ? ` CHARACTER SET ${c.charset}` : ''} COLLATE ${c.collation}`;
   }
   if (same && c.generated !== undefined) {

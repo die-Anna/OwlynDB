@@ -297,7 +297,8 @@ Rechtsklick im Baum:
   Ausdrücke, FULLTEXT, INCLUDE, Präfixlängen), MySQL `ON UPDATE CURRENT_TIMESTAMP`, Zeichensatz und Kollation der Tabellen und
   einzelner Spalten, PostgreSQL ENUM- und DOMAIN-Typen sowie SQL-Server-Aliastypen, materialisierte Sichten. Kennt beim Kopieren zwischen
   MySQL und MariaDB der Zielserver die Kollation einer Spalte nicht, bekommt sie die Vorgabe der Tabelle; das steht im Protokoll. Beim
-  Dump in eine Datei bleibt die Kollation so, wie sie in der Quelle steht.
+  Dump in eine Datei bleibt die Kollation so, wie sie in der Quelle steht. PostgreSQL und SQL Server: abweichende Sortierungen der
+  Spalten kommen mit; selbst angelegte PostgreSQL-Sortierungen übernimmt der Dump nicht, das steht im Protokoll.
   Zeitstempel werden in UTC gelesen und
   geschrieben, damit sie nicht von der Zeitzone der Server abhängen. Ein `datetimeoffset` aus SQL Server wird für MySQL und MariaDB
   auf UTC umgerechnet; der ursprüngliche Offset geht dabei verloren.
@@ -396,6 +397,10 @@ Spalten, dann Routinen, Views und zuletzt ganze Tabellen – verweisende vor den
 entfernt. Indizes, die zu einer `UNIQUE`-Einschränkung gehören, laufen über `ALTER TABLE … CONSTRAINT`. Ausgeführt wird nichts von selbst: *Im Abfrage-Tab öffnen (Ziel)* legt das Skript
 in einen Abfrage-Tab auf dem Ziel. Nicht automatisch angepasst werden Änderungen an Primärschlüssel und Identität (sie stehen als Hinweis
 da); Spaltenreihenfolge und Kommentare zählen nicht als Unterschied.
+Verglichen wird auch die Sortierung (Kollation) der Spalten: bei MySQL/MariaDB die wirksame (zwischen MySQL und MariaDB mit
+verschiedenen Vorgaben erscheinen Textspalten deshalb als verschieden), bei PostgreSQL und SQL Server nur eine, die von der Vorgabe
+abweicht. Ändert das Abgleich-Skript eine Spalte oder legt es sie an, schreibt es die Sortierung mit. Einen Spaltenkommentar, den nur
+das Ziel hat, lässt es stehen (MySQL/MariaDB).
 
 ## Datenvergleich
 

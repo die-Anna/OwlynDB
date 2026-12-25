@@ -2,9 +2,10 @@
    der Löschungen und Kopfzeilen im Abgleich-Skript (electron/compare.ts, shared/compare-script.ts) – Review Thema 6 */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { CompareItem } from '../../../shared/api-types';
+import type { ColumnInfo, CompareItem, SqlDialect, TableInfo } from '../../../shared/api-types';
 import { compareScript } from '../../../shared/compare-script';
-import { rewriteHead, rewriteTrigger, withoutSchema } from '../../compare';
+import { compareSchemas, rewriteHead, rewriteTrigger, withoutSchema } from '../../compare';
+import type { MetaDriver } from '../../drivers/common';
 
 test('F037: PostgreSQL – Funktion und Trigger auf das Ziel-Schema', () => {
   assert.equal(rewriteHead('postgres', 'CREATE OR REPLACE FUNCTION public.f_x()\n RETURNS integer', 'public', 'staging'), 'CREATE OR REPLACE FUNCTION staging.f_x()\n RETURNS integer');
@@ -30,6 +31,55 @@ test('F037: Textvergleich ohne Schema-Qualifizierung', () => {
   assert.equal(withoutSchema('mssql', 'SELECT * FROM [dbo].[t] JOIN dbo.u', 'dbo'), 'SELECT * FROM [t] JOIN u');
   // nicht mitten in Namen
   assert.equal(withoutSchema('postgres', 'SELECT * FROM notpublic.t', 'public'), 'SELECT * FROM notpublic.t');
+});
+
+/** Vergleich einer Tabelle t mit den gegebenen Spalten (ohne Datenbank) */
+async function diff(dialect: SqlDialect, source: Partial<ColumnInfo>[], target: Partial<ColumnInfo>[], tableCollation?: string, targetCollation = tableCollation) {
+  const base: ColumnInfo = { name: 'code', dataType: 'varchar(20)', nullable: true, defaultValue: null, primaryKey: false, autoIncrement: false };
+  const column = (c: Partial<ColumnInfo>): ColumnInfo => ({ ...base, ...c });
+  const side = (columns: Partial<ColumnInfo>[], collation?: string) => {
+    const info: TableInfo = { columns: columns.map(column), indexes: [], foreignKeys: [], referencedBy: [], collation };
+    const driver = {
+      listObjects: async () => [{ name: 't', kind: 'table' }],
+      listRoutines: async () => [],
+      describeTable: async () => info,
+    } as unknown as MetaDriver;
+    return { driver, database: 'shop', schema: dialect === 'mysql' ? '' : dialect === 'mssql' ? 'dbo' : 'public' };
+  };
+  return (await compareSchemas(dialect, side(source, tableCollation), side(target, targetCollation))).items[0] as CompareItem | undefined;
+}
+
+// Review 25.12.2026, #232
+test('Schema-Vergleich: nur die Sortierung verschieden – Unterschied, Skript gleicht sie an', async () => {
+  const bin = { charset: 'utf8mb4', collation: 'utf8mb4_bin' };
+  const ci = { charset: 'utf8mb4', collation: 'utf8mb4_general_ci' };
+  const my = await diff('mysql', [bin], [ci], 'utf8mb4_general_ci');
+  assert.deepEqual(my?.details, ['Spalte code: Sortierung utf8mb4_general_ci → utf8mb4_bin']);
+  assert.deepEqual(my?.script.tables, ['ALTER TABLE `t` MODIFY COLUMN `code` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL;']);
+  const pg = await diff('postgres', [{ collation: '"C"' }], [{}]);
+  assert.deepEqual(pg?.details, ['Spalte code: Sortierung Vorgabe → "C"']);
+  assert.deepEqual(pg?.script.tables, ['ALTER TABLE public.t ALTER COLUMN code TYPE varchar(20) COLLATE "C";']);
+  const ms = await diff('mssql', [{}], [{ collation: 'Latin1_General_BIN2' }]);
+  assert.deepEqual(ms?.details, ['Spalte code: Sortierung Latin1_General_BIN2 → Vorgabe']);
+  assert.deepEqual(ms?.script.tables, ['ALTER TABLE [dbo].[t] ALTER COLUMN [code] varchar(20) NULL\nGO']);
+  // Datenbanken mit verschiedener Vorgabe: dieselbe wirksame Sortierung ist kein Unterschied
+  assert.equal(await diff('mssql', [{ collation: 'Latin1_General_BIN2' }], [{}], 'Latin1_General_CI_AS', 'Latin1_General_BIN2'), undefined);
+});
+
+// Review 25.12.2026, #232
+test('Schema-Vergleich: eine Spaltenänderung behält Sortierung und (MySQL) den Kommentar nur im Ziel', async () => {
+  const bin = { charset: 'utf8mb4', collation: 'utf8mb4_bin' };
+  const my = await diff('mysql', [{ ...bin, dataType: 'varchar(30)' }], [{ ...bin, comment: 'Artikelcode' }], 'utf8mb4_general_ci');
+  assert.deepEqual(my?.script.tables, [
+    "ALTER TABLE `t` MODIFY COLUMN `code` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL COMMENT 'Artikelcode';",
+  ]);
+  const pg = await diff('postgres', [{ collation: '"C"', dataType: 'varchar(30)' }], [{ collation: '"C"' }]);
+  assert.deepEqual(pg?.script.tables, ['ALTER TABLE public.t ALTER COLUMN code TYPE varchar(30) COLLATE "C";']);
+  const ms = await diff('mssql', [{ collation: 'Latin1_General_BIN2', nullable: false }], [{ collation: 'Latin1_General_BIN2' }]);
+  assert.deepEqual(ms?.script.tables, ['ALTER TABLE [dbo].[t] ALTER COLUMN [code] varchar(20) COLLATE Latin1_General_BIN2 NOT NULL\nGO']);
+  // fehlende Spalte
+  const add = await diff('mssql', [{}, { name: 'neu', collation: 'Latin1_General_BIN2' }], [{}]);
+  assert.deepEqual(add?.script.tables, ['ALTER TABLE [dbo].[t] ADD [neu] varchar(20) COLLATE Latin1_General_BIN2 NULL\nGO']);
 });
 
 test('F035/F303: Löschphase in verträglicher Reihenfolge, Kopfzeilen ohne Zeilenumbruch', () => {

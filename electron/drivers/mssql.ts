@@ -376,8 +376,12 @@ export class MssqlDriver implements MetaDriver {
       computed: string | null;
       persisted: boolean | null;
       hidden: boolean | null;
+      collation: string | null;
     }>(
       `SELECT c.name, t.name AS type, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity,
+              CASE WHEN c.collation_name COLLATE Latin1_General_BIN
+                        <> CAST(DATABASEPROPERTYEX(@database, 'Collation') AS nvarchar(128)) COLLATE Latin1_General_BIN
+                   THEN c.collation_name END AS collation,
               dc.definition AS def, ${this.temporal ? 'c.is_hidden' : 'CAST(0 AS bit)'} AS hidden,
               CAST(CASE WHEN EXISTS (SELECT 1 FROM ${db}.sys.index_columns ic
                                        JOIN ${db}.sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
@@ -397,7 +401,7 @@ export class MssqlDriver implements MetaDriver {
                 ON ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = 'MS_Description'
         WHERE s.name = @schema AND o.name = @name
         ORDER BY c.column_id`,
-      { schema, name: table },
+      { database, schema, name: table },
     );
     return rows.map((r) => ({
       name: r.name,
@@ -409,6 +413,7 @@ export class MssqlDriver implements MetaDriver {
       comment: r.comment ?? undefined,
       seed: r.seed ?? undefined,
       incr: r.incr ?? undefined,
+      ...(r.collation ? { collation: r.collation } : {}),
       // berechnete Spalte: Ausdruck statt Standardwert; rowversion (Katalogname timestamp) setzt der Server selbst
       ...(r.computed ? { generated: r.computed, stored: !!r.persisted } : {}),
       ...(r.type === 'timestamp' ? { rowversion: true } : {}),
@@ -562,7 +567,12 @@ export class MssqlDriver implements MetaDriver {
     } catch {
       // älterer Server
     }
-    return { columns, indexes: list, foreignKeys: [...fks.values()], referencedBy: groupIncoming(inc), checks, ...(special ? { special } : {}) };
+    // Vorgabe der Datenbank: ihr folgen die Spalten ohne eigene Sortierung (Schema-Vergleich)
+    const [dflt] = await this.q<{ collation: string | null }>(`SELECT CAST(DATABASEPROPERTYEX(@database, 'Collation') AS nvarchar(128)) AS collation`, {
+      database,
+    });
+    const collation = dflt?.collation ?? undefined;
+    return { columns, indexes: list, foreignKeys: [...fks.values()], referencedBy: groupIncoming(inc), checks, collation, ...(special ? { special } : {}) };
   }
 
   /** Aliastypen (CREATE TYPE … FROM), die Spalten der Tabellen benutzen; CLR-Typen nur als Hinweis */

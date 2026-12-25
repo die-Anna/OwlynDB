@@ -323,9 +323,23 @@ export class PostgresDriver implements MetaDriver {
   }
 
   private async columns(database: string, schema: string, table: string): Promise<ColumnInfo[]> {
-    const rows = await this.q<{ name: string; type: string; notnull: boolean; def: string | null; pk: boolean; identity: string; generated: string; comment: string | null }>(
+    const rows = await this.q<{
+      name: string;
+      type: string;
+      notnull: boolean;
+      def: string | null;
+      pk: boolean;
+      identity: string;
+      generated: string;
+      comment: string | null;
+      collation: string | null;
+    }>(
       database,
       `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull AS notnull,
+              (SELECT CASE WHEN cn.nspname = 'pg_catalog' THEN quote_ident(co.collname)
+                           ELSE quote_ident(cn.nspname) || '.' || quote_ident(co.collname) END
+                 FROM pg_collation co JOIN pg_namespace cn ON cn.oid = co.collnamespace, pg_type ty
+                WHERE co.oid = a.attcollation AND ty.oid = a.atttypid AND a.attcollation <> ty.typcollation) AS collation,
               pg_get_expr(d.adbin, d.adrelid) AS def, a.attidentity AS identity, a.attgenerated AS generated,
               col_description(c.oid, a.attnum) AS comment,
               EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary AND a.attnum = ANY (i.indkey)) AS pk
@@ -346,6 +360,7 @@ export class PostgresDriver implements MetaDriver {
       primaryKey: r.pk,
       autoIncrement: r.identity !== '' || /^nextval\(/.test(r.def ?? ''),
       comment: r.comment ?? undefined,
+      ...(r.collation ? { collation: r.collation } : {}),
       ...(r.generated ? { generated: r.def ?? '' } : {}),
       ...(r.identity === 'a' ? { identity: 'always' as const } : r.identity === 'd' ? { identity: 'default' as const } : {}),
     }));

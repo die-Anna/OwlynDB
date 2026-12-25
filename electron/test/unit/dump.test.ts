@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ColumnInfo, TableInfo } from '../../../shared/api-types';
 import { generatedExpressions, mysqlDefault, mysqlExpression } from '../../drivers/mysql';
-import { columnSql, indexSql, mapType, orderByRefs, orderByUse, valueConverter } from '../../dump';
+import { columnSql, indexSql, mapType, orderByRefs, orderByUse, ownCollation, valueConverter } from '../../dump';
 import { createOrAlter, dumpScript, editorScript, mssqlHead } from '../../routines';
 
 const col = (dataType: string, extra: Partial<ColumnInfo> = {}): ColumnInfo => ({ name: 'c', dataType, nullable: true, defaultValue: null, primaryKey: false, autoIncrement: false, ...extra });
@@ -104,6 +104,16 @@ test('MySQL: Zeichensatz und Sortierung der Spalte, wenn sie von der Tabelle abw
     columnSql('mysql', 'mysql', { ...c, generated: '`a`', stored: true }, c.dataType, [], 't', 'utf8mb4_general_ci'),
     '`c` varchar(20) CHARACTER SET latin1 COLLATE latin1_bin GENERATED ALWAYS AS (`a`) STORED',
   );
+});
+
+// Review 25.12.2026, #232
+test('PostgreSQL: nur eine Sortierung mit Schema davor gilt als selbst angelegt (ownCollation)', () => {
+  assert.equal(ownCollation('public.meine'), true);
+  assert.equal(ownCollation('"Mein Schema"."x.y"'), true);
+  // ein Punkt im Namen selbst: so heißen Sortierungen aus pg_catalog auf vielen Servern
+  assert.equal(ownCollation('"de_DE.utf8"'), false);
+  assert.equal(ownCollation('"C"'), false);
+  assert.equal(ownCollation(undefined), false);
 });
 
 test('F032: MySQL ON UPDATE CURRENT_TIMESTAMP bleibt im selben Typ, sonst Hinweis', () => {

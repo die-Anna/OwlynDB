@@ -231,14 +231,27 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
   }
 
   /** Anweisungen, die eine Spalte im Ziel (b) wie in der Quelle (a) machen */
-  function alterColumn(table: string, a: ColumnInfo, b: ColumnInfo, changes: { type: boolean; nullable: boolean; def: boolean }): string[] {
+  function alterColumn(
+    table: string,
+    a: ColumnInfo,
+    b: ColumnInfo,
+    changes: { type: boolean; nullable: boolean; def: boolean; collation: boolean },
+    tableCollation: string | undefined,
+  ): string[] {
     const t = full(table);
     const col = q(a.name);
-    // MySQL: AUTO_INCREMENT bleibt, wie es im Ziel ist (nur Hinweis, siehe README)
-    if (dialect === 'mysql') return [end(`ALTER TABLE ${t} MODIFY COLUMN ${columnSql('mysql', 'mysql', { ...a, autoIncrement: b.autoIncrement }, a.dataType, warnings, table)}`)];
+    if (dialect === 'mysql') {
+      // MODIFY ersetzt die ganze Definition. AUTO_INCREMENT bleibt, wie es im Ziel ist (nur Hinweis, siehe README),
+      // ebenso ein Kommentar, den nur das Ziel hat
+      const column = { ...a, autoIncrement: b.autoIncrement, comment: a.comment ?? b.comment };
+      return [end(`ALTER TABLE ${t} MODIFY COLUMN ${columnSql('mysql', 'mysql', column, a.dataType, warnings, table, tableCollation)}`)];
+    }
+    // ohne COLLATE setzen PostgreSQL und SQL Server beim Ändern die Vorgabe ein
+    const collate = a.collation ? ` COLLATE ${a.collation}` : '';
+    const retype = changes.type || changes.collation;
     const out: string[] = [];
     if (dialect === 'postgres') {
-      if (changes.type) out.push(end(`ALTER TABLE ${t} ALTER COLUMN ${col} TYPE ${a.dataType}`));
+      if (retype) out.push(end(`ALTER TABLE ${t} ALTER COLUMN ${col} TYPE ${a.dataType}${collate}`));
       if (changes.nullable) out.push(end(`ALTER TABLE ${t} ALTER COLUMN ${col} ${a.nullable ? 'DROP' : 'SET'} NOT NULL`));
       if (changes.def) {
         const def = sameDialectDefault('postgres', a);
@@ -248,9 +261,10 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
     }
     // SQL Server: Standardwerte sind eigene Einschränkungen – sie blockieren das Ändern des Typs, also vorher weg und danach neu
     const hadDefault = b.defaultValue != null;
-    const redo = changes.def || (changes.type && hadDefault);
+    const redo = changes.def || (retype && hadDefault);
     if (hadDefault && redo) out.push(dropDefaultMssql(table, a.name));
-    if (changes.type || changes.nullable) out.push(end(`ALTER TABLE ${t} ALTER COLUMN ${col} ${a.dataType} ${a.nullable ? 'NULL' : 'NOT NULL'}`));
+    const nullability = a.nullable ? 'NULL' : 'NOT NULL';
+    if (retype || changes.nullable) out.push(end(`ALTER TABLE ${t} ALTER COLUMN ${col} ${a.dataType}${collate} ${nullability}`));
     if (redo) {
       const def = sameDialectDefault('mssql', a);
       if (def) out.push(end(`ALTER TABLE ${t} ADD DEFAULT ${def} FOR ${col}`));
@@ -270,18 +284,29 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       const cb = bCols.get(key(ca.name));
       if (!cb) {
         details.push(`Spalte ${ca.name} fehlt im Ziel` + (!ca.nullable && !ca.defaultValue && !ca.autoIncrement ? ' (NOT NULL ohne Standardwert: bei vorhandenen Zeilen schlägt das Hinzufügen fehl)' : ''));
-        script.tables!.push(end(`ALTER TABLE ${t} ADD ${dialect === 'mssql' ? '' : 'COLUMN '}${columnSql(dialect, dialect, ca, ca.dataType, warnings, name)}`));
+        const column = columnSql(dialect, dialect, ca, ca.dataType, warnings, name, b.collation);
+        script.tables!.push(end(`ALTER TABLE ${t} ADD ${dialect === 'mssql' ? '' : 'COLUMN '}${column}`));
         continue;
       }
       const changes = {
         type: !sameType(ca.dataType, cb.dataType),
         nullable: ca.nullable !== cb.nullable,
         def: norm(ca.defaultValue ?? '') !== norm(cb.defaultValue ?? '') || (ca.onUpdate ?? '') !== (cb.onUpdate ?? ''),
+        // MySQL: die wirksame Sortierung zweier Textspalten; sonst die Abweichung von der Vorgabe
+        // (berechnete Spalten in SQL Server folgen ihrem Ausdruck)
+        collation:
+          dialect === 'mysql'
+            ? !!ca.collation && !!cb.collation && ca.collation !== cb.collation
+            : !!(ca.collation || cb.collation) &&
+              // ohne eigene Sortierung gilt die Vorgabe (SQL Server: die der jeweiligen Datenbank)
+              (ca.collation ?? a.collation) !== (cb.collation ?? b.collation) &&
+              !(dialect === 'mssql' && ca.generated !== undefined),
       };
       const parts: string[] = [];
       if (changes.type) parts.push(`${cb.dataType} → ${ca.dataType}`);
       if (changes.nullable) parts.push(ca.nullable ? 'NOT NULL → NULL' : 'NULL → NOT NULL');
       if (changes.def) parts.push(`Standard ${cb.defaultValue ?? '–'}${cb.onUpdate ? ` ON UPDATE ${cb.onUpdate}` : ''} → ${ca.defaultValue ?? '–'}${ca.onUpdate ? ` ON UPDATE ${ca.onUpdate}` : ''}`);
+      if (changes.collation) parts.push(`Sortierung ${cb.collation ?? 'Vorgabe'} → ${ca.collation ?? 'Vorgabe'}`);
       if (ca.autoIncrement !== cb.autoIncrement) details.push(`Spalte ${ca.name}: Zähler/Identität unterschiedlich – nicht automatisch angepasst`);
       if ((ca.generated ?? '') !== (cb.generated ?? '')) {
         if (dialect === 'mysql') {
@@ -294,7 +319,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       }
       if (!parts.length) continue;
       details.push(`Spalte ${ca.name}: ${parts.join(', ')}`);
-      script.tables!.push(...alterColumn(name, ca, cb, changes));
+      script.tables!.push(...alterColumn(name, ca, cb, changes, b.collation));
     }
     for (const cb of b.columns) {
       if (aCols.has(key(cb.name))) continue;

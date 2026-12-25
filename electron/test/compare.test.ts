@@ -253,6 +253,28 @@ async function main() {
       });
     }
 
+    // Review 25.12.2026, #232
+    await step('Sortierung einzelner Spalten: Unterschied gemeldet, Spaltenänderung behält sie (und den Kommentar)', async () => {
+      const bin = { mysql: 'COLLATE utf8mb4_bin', postgres: 'COLLATE "C"', mssql: 'COLLATE Latin1_General_BIN2' }[dialect];
+      const note = dialect === 'mysql' ? " COMMENT 'Artikelcode'" : '';
+      const table = dialect === 'mysql' ? 'sorte' : `${t.schema}.sorte`;
+      const columns = `id int PRIMARY KEY, code varchar(30) ${bin} NOT NULL, nur varchar(10) ${bin} NULL, neu varchar(10) ${bin} NULL`;
+      await run('cmp_src', [`CREATE TABLE ${table} (${columns})`]);
+      await run('cmp_dst', [`CREATE TABLE ${table} (id int PRIMARY KEY, code varchar(20) ${bin} NOT NULL${note}, nur varchar(10) NULL)`]);
+      const r = await m.compareSchemas(req);
+      assert.deepEqual(r.items.map(label), ['different:table:sorte']);
+      const details = r.items[0].details.join(' | ');
+      assert.match(details, /Spalte nur: Sortierung /);
+      assert.ok(!/Spalte code: [^|]*Sortierung/.test(details), details);
+      await run('cmp_dst', splitSql(compareScript(dialect, r.items, true), dialect).map((s) => s.sql));
+      assert.deepEqual((await m.compareSchemas(req)).items.map((i) => i.details.join('; ')), []);
+      const cols = await m.describeTable({ connectionId: c.id, database: 'cmp_dst', schema: t.schema, name: 'sorte', kind: 'table' });
+      const src = await m.describeTable({ connectionId: c.id, database: 'cmp_src', schema: t.schema, name: 'sorte', kind: 'table' });
+      assert.deepEqual(cols.columns.map((x) => [x.name, x.collation]), src.columns.map((x) => [x.name, x.collation]));
+      assert.ok(cols.columns.find((x) => x.name === 'code')?.collation, 'code ohne Sortierung');
+      if (dialect === 'mysql') assert.equal(cols.columns.find((x) => x.name === 'code')?.comment, 'Artikelcode');
+    });
+
     await step('verschiedene Datenbanktypen: abgelehnt', async () => {
       const other = await store.save({ name: 'x', dialect: dialect === 'mysql' ? 'postgres' : 'mysql', host: '127.0.0.1', port: 1, user: 'x', options: {} });
       await assert.rejects(m.compareSchemas({ ...req, target: { ...req.target, connectionId: other.id } }), /desselben Typs/);

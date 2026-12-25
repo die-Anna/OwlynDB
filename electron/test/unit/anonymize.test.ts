@@ -7,6 +7,7 @@ import {
   ANON_LOADING,
   ANON_NO_RULE,
   anonRequestProblem,
+  anonRulesFor,
   anonStartProblem,
   tableKey,
   tablesWithoutSuggestion,
@@ -68,10 +69,11 @@ test('Start mit Anonymisieren: erst wenn die Vorschläge da sind und es mindeste
 // Review 25.12.2026, #201
 test('Auftrag: Anonymisieren gewünscht, aber ohne Regel wird abgelehnt', () => {
   const rule = { schema: '', table: 'kunden', column: 'name', rule: 'name' as const };
-  assert.equal(anonRequestProblem({ data: true, anonymize: [] }), ANON_NO_RULE);
-  assert.equal(anonRequestProblem({ data: true, anonymize: [rule] }), null);
-  assert.equal(anonRequestProblem({ data: true }), null);
-  assert.equal(anonRequestProblem({ data: false, anonymize: [] }), null);
+  const req = { data: true, tables: [{ schema: '', name: 'kunden' }] };
+  assert.equal(anonRequestProblem({ ...req, anonymize: [] }), ANON_NO_RULE);
+  assert.equal(anonRequestProblem({ ...req, anonymize: [rule] }), null);
+  assert.equal(anonRequestProblem(req), null);
+  assert.equal(anonRequestProblem({ ...req, data: false, anonymize: [] }), null);
 });
 
 // Review 25.12.2026, #202
@@ -83,6 +85,20 @@ test('Vorschläge fehlen nur für neu dazugekommene Tabellen', () => {
   assert.deepEqual(tablesWithoutSuggestion([t('kunden', 'alt'), t('kunden', 'neu')], done), [t('kunden', 'neu')]);
   // schon vorgeschlagen (auch wenn die Regeln inzwischen gelöscht sind): nicht noch einmal
   assert.deepEqual(tablesWithoutSuggestion([t('bestellungen')], done), []);
+});
+
+// Review 25.12.2026, #201
+test('es zählen nur Regeln für Tabellen des Auftrags', () => {
+  const r = (table: string, schema = '') => ({ schema, table, column: 'name', rule: 'name' as const });
+  const t = (name: string, schema = '') => ({ schema, name });
+  assert.deepEqual(anonRulesFor([r('kunden'), r('artikel'), r('kunden', 'alt')], [t('kunden'), t('bestellungen')]), [r('kunden')]);
+
+  const req = { data: true, tables: [t('bestellungen')], anonymize: [r('kunden')] };
+  assert.equal(anonRequestProblem(req), ANON_NO_RULE);
+  // per Fremdschlüssel kann kunden noch dazukommen: das entscheidet sich erst beim Lauf
+  const subset = [{ ...t('bestellungen'), rule: { kind: 'last' as const, count: 5, column: 'id' } }];
+  assert.equal(anonRequestProblem({ ...req, subset, addReferenced: true }), null);
+  assert.equal(anonRequestProblem({ ...req, subset, addReferenced: false }), ANON_NO_RULE);
 });
 
 test('Zahlenspalten: gleich viele Stellen, passend zum Typ, gleichbleibend; leeren = 0 bzw. NULL', () => {

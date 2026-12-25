@@ -273,10 +273,10 @@ async function server(name: Target) {
 
   // Review 25.12.2026, #202
   await step('selbst gewählte Tabelle mit Personenspalten ohne Regel wird gemeldet, mit Regel nicht', async () => {
-    const copy = async (anonymize: CopyRequest['source']['anonymize']) => {
+    const copy = async (anonymize: CopyRequest['source']['anonymize'], subset?: CopyRequest['source']['subset']) => {
       const r = await waitJob(
         await m.startCopy({
-          source: { ...source, tables: ['land', 'kunde'].map(tbl), subset: undefined, anonymize },
+          source: { ...source, tables: ['land', 'kunde'].map(tbl), subset, anonymize },
           targetConnectionId: c.id,
           targetDatabase: 'sub_dst4',
           createDatabase: true,
@@ -294,6 +294,34 @@ async function server(name: Target) {
     assert.ok(open.includes(warning), open.join(' | '));
     const covered = await copy(source.anonymize);
     assert.ok(!covered.some((l) => /keine Regel/.test(l)), covered.join(' | '));
+    // aus kunde geht keine Zeile mit: nichts zu melden
+    const empty = await copy([anon('kunde', 'name', 'name')], [rule('kunde', { kind: 'none' })]);
+    assert.ok(!empty.some((l) => /keine Regel/.test(l)), empty.join(' | '));
+  });
+
+  // Review 25.12.2026, #201
+  await step('Regeln nur für Tabellen außerhalb des Auftrags: der Lauf scheitert, statt unverändert zu kopieren', async () => {
+    const r = await waitJob(
+      await m.startCopy({
+        source: {
+          ...source,
+          tables: [tbl('bestellung')],
+          subset: [rule('bestellung', { kind: 'last', count: 10, column: 'id' })],
+          addReferenced: true,
+          anonymize: [anon('protokoll', 'text', 'empty')],
+        },
+        targetConnectionId: c.id,
+        targetDatabase: 'sub_dst4',
+        createDatabase: true,
+        stopOnError: true,
+        transaction: d !== 'mysql',
+      }),
+    );
+    assert.equal(r.state, 'error', r.log.join('\n'));
+    assert.match(r.error ?? '', /keine Regel für die gewählten Tabellen/);
+    assert.ok(!r.log.some((l) => /^Anonymisiert:/.test(l)), r.log.join(' | '));
+    assert.equal(r.statements, 0, 'nichts eingespielt');
+    await run(c.id, t.admin, [dropDb(d, 'sub_dst4')]);
   });
 
   await step('abhängige Zeilen: Positionen der gewählten Bestellungen, Protokoll (ohne Schlüssel) der mitkommenden Kunden', async () => {

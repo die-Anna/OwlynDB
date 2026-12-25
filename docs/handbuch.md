@@ -352,7 +352,7 @@ Rechtsklick im Baum:
   viele, nie mehr, als der Typ fasst; *leeren* setzt dort NULL bzw. 0. Binärspalten werden als Text ersetzt. Was sich nicht ersetzen
   lässt (z. B. ein Geburtsdatum in unbekanntem Format), wird geleert und im Protokoll gezählt – nie unverändert übernommen.
   Solange die Vorschläge geladen werden, lassen sich Dump und Kopie nicht starten. Ist „Personendaten ersetzen“ eingeschaltet und gibt
-  es keine Regel, startet nichts.
+  es keine Regel für die gewählten oder ergänzten Tabellen, startet nichts.
 - **Gleichbleibender Ersatz:** Gleicher Wert ergibt gleichen Ersatz, auch in anderen Tabellen. Spalten, die per Fremdschlüssel daran
   hängen, folgen automatisch (bei verschiedenen Regeln gilt die des Elternteils; *leeren* geht nie auf den Elternteil über). Der
   Schlüssel dafür ist zufällig je Lauf und wird nicht gespeichert – zurückrechnen lässt sich nichts.

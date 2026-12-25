@@ -3,6 +3,7 @@ import type { Writable } from 'node:stream';
 import type { ColumnInfo, Dialect, DumpRequest, IndexInfo, ResultColumn, RoutineInfo, TableDataRequest, TableInfo } from '../shared/api-types';
 import { DIALECT_LABEL } from '../shared/api-types';
 import { ANON_SHORT, suggestAnonRule } from '../shared/anonymize-rules';
+import { ANON_NO_RULE } from '../shared/anonymize-start';
 import { commentText, literal, quoteIdent } from '../shared/sql-util';
 import { Anonymizer, spreadRules, uniqueColumns, type AnonColumn } from './anonymize';
 import { errorText, type CancelCheck, type MetaDriver, type RowSink, type TypeDdl } from './drivers/common';
@@ -92,6 +93,10 @@ export async function writeDump(
         }
       }
     }
+    // Anonymisieren verlangt, aber keine Regel trifft eine Spalte des Auftrags (samt ergänzter Tabellen): nichts schreiben
+    const hits = (a: { schema: string; table: string; column: string }) =>
+      tables.some((t) => t.schema === a.schema && t.name === a.table && t.info.columns.some((c) => c.name === a.column));
+    if (req.data && req.anonymize && !req.anonymize.some(hits)) throw new Error(ANON_NO_RULE);
     const plans = partial
       ? await planSubset(
           driver,
@@ -133,6 +138,8 @@ export async function writeDump(
       // Spalten, die nach Personendaten aussehen, aber keine Regel haben, gingen sonst still unverändert mit (berechnete
       // Spalten setzt der Server selbst)
       for (const t of tables) {
+        // „keine Zeilen“: daraus geht nichts mit
+        if (plans?.get(tableId(t.schema, t.name))?.mode === 'none') continue;
         const open = t.info.columns
           .filter((c) => !t.skip.has(c.name) && !all.has(colId(t.schema, t.name, c.name)) && suggestAnonRule(t.name, c.name, c.dataType))
           .map((c) => c.name);

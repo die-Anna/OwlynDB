@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, effect, inject, Injectabl
 import { FormsModule } from '@angular/forms';
 import { DIALECT_LABEL, type AnonRule, type Dialect, type DumpRequest, type JobStatus, type RowRule, type TableInfo } from '../../../../shared/api-types';
 import { ANON_RULES, suggestAnonRule } from '../../../../shared/anonymize-rules';
-import { ANON_LOADING, anonStartProblem, tableKey, tablesWithoutSuggestion } from '../../../../shared/anonymize-start';
+import { ANON_LOADING, anonRulesFor, anonStartProblem, tableKey, tablesWithoutSuggestion } from '../../../../shared/anonymize-start';
 import { keyColumns } from '../../../../shared/sql-util';
 import { api, message } from '../core/api';
 import { AppState } from '../core/state';
@@ -139,6 +139,8 @@ export class DumpDialog {
     ...this.selectedTables().map((i) => ({ schema: i.schema, name: i.name, added: false })),
     ...(this.partial() && this.addReferenced() ? this.extraTables().map((t) => ({ ...t, added: true })) : []),
   ]);
+  /** nur diese Regeln gehen mit – die zu abgewählten Tabellen bleiben bloß in der Liste */
+  private readonly jobRules = computed(() => anonRulesFor(this.anonItems(), this.anonTables()));
   private readonly anonMissing = computed(() => tablesWithoutSuggestion(this.anonTables(), this.anonDone()));
   /** warum mit „Personendaten ersetzen“ (noch) nicht gestartet werden darf; null = startklar */
   private readonly anonProblem = computed(() =>
@@ -149,7 +151,7 @@ export class DumpDialog {
       failed: this.anonTables()
         .filter((t) => this.anonFailed().has(tableKey(t)))
         .map((t) => this.label(t)),
-      rules: this.anonItems().length,
+      rules: this.jobRules().length,
     }),
   );
   /** sichtbarer Grund, solange die Start-Knöpfe gesperrt sind */
@@ -399,7 +401,7 @@ export class DumpDialog {
     if (this.anonOn()) {
       const problem = this.anonProblem();
       if (problem) throw new Error(problem);
-      out.anonymize = this.anonItems().map(({ schema, table, column, rule }) => ({ schema, table, column, rule }));
+      out.anonymize = this.jobRules().map(({ schema, table, column, rule }) => ({ schema, table, column, rule }));
     }
     return out;
   }

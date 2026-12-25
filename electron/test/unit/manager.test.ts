@@ -61,6 +61,11 @@ test('Dump und Kopie: Anonymisieren ohne eine einzige Regel wird abgelehnt, bevo
   const source = { connectionId: 'a', database: 'shop', tables: [{ schema: '', name: 'kunden' }], views: [], data: true, anonymize: [] };
   await assert.rejects(m.startDump(source as unknown as DumpRequest), /keine Regel/);
   await assert.rejects(m.startCopy({ source, targetConnectionId: 'b', targetDatabase: 'kopie' } as unknown as CopyRequest), /keine Regel/);
+  // Regeln nur für eine Tabelle, die nicht zum Auftrag gehört
+  const other = { ...source, anonymize: [{ schema: '', table: 'artikel', column: 'name', rule: 'name' }] };
+  await assert.rejects(m.startDump(other as unknown as DumpRequest), /keine Regel/);
+  const copy = { source: other, targetConnectionId: 'b', targetDatabase: 'kopie' };
+  await assert.rejects(m.startCopy(copy as unknown as CopyRequest), /keine Regel/);
   assert.equal(n.starts, 0, 'keine Verbindung aufgebaut, nichts angelegt');
 });
 

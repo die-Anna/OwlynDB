@@ -350,6 +350,19 @@ async function main() {
     }
   });
 
+  await step('CREATE hinter einer anderen Anweisung: Hinweis auf GO an der Meldung', async () => {
+    const { sessionId } = await m.openSession(id, db);
+    try {
+      const fn = 'SELECT 1; CREATE FUNCTION f_go() RETURNS int AS BEGIN RETURN 1 END';
+      for (const sql of ['SELECT 1;\nCREATE VIEW v_go AS SELECT 1 AS a', fn]) {
+        const r = await m.runQuery(sessionId, [{ sql, offset: 0 }], 10);
+        assert.match(r.statements[0].error ?? '', /first statement in a query batch\. Davor eine Zeile mit GO setzen/, sql);
+      }
+    } finally {
+      await m.closeSession(sessionId);
+    }
+  });
+
   await step('Nur lesen: Schreibversuch hinter „;“ im Batch – nichts läuft', async () => {
     const ro = (await store.save({ ...input, name: 'nur lesen', options: { ...input.options, readOnly: true } })).id;
     const { sessionId } = await m.openSession(ro, db);

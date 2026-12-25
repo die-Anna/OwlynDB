@@ -223,6 +223,13 @@ function batchError(e: unknown, sets: ResultCollector[]): unknown {
   return x;
 }
 
+/** „CREATE VIEW“ & Co. hinter einer anderen Anweisung (Fehler 111): sagen, wie es geht */
+function addBatchHints(errors: unknown[]): void {
+  for (const e of errors) {
+    if (e instanceof Error && (e as { number?: number }).number === 111) e.message += ` ${FIRST_IN_BATCH_HINT}`;
+  }
+}
+
 function poolConfig(cfg: DriverConfig, database: string | undefined, max: number, requestTimeout: number): sql.config {
   return {
     server: cfg.host,
@@ -1027,6 +1034,7 @@ function userSql(text: string | null): string | undefined {
 const MUST_BE_FIRST = /^(?:CREATE\s+OR\s+ALTER|CREATE|ALTER)\s+(?:PROC|PROCEDURE|FUNCTION|TRIGGER|VIEW|SCHEMA|DEFAULT|RULE)\b|^SET\s+SHOWPLAN_/i;
 /** schalten in der Sitzung zusätzliche Ergebnismengen ein (Profil bzw. Plan nach jeder Anweisung) */
 const EXTRA_SETS = /\b(STATISTICS\s+(PROFILE|XML)|SHOWPLAN_\w+)\b/i;
+const FIRST_IN_BATCH_HINT = 'Davor eine Zeile mit GO setzen: SQL Server verlangt diese Anweisung am Anfang eines Batches.';
 const LOST_NUMBER = 51999;
 const LOST_TEXT = 'Die Verbindung wurde zwischenzeitlich neu aufgebaut (Sitzungszustand verloren). Diese Anweisung wurde nicht ausgeführt.';
 const CONNECTION_ERRORS = new Set(['ECONNCLOSED', 'ESOCKET', 'ETIMEOUT', 'ENOTOPEN', 'ECONNRESET', 'ENOCONN']);
@@ -1212,6 +1220,7 @@ class MssqlSession extends BaseSession {
             this.broken = true;
             return reject(new Error(LOST_TEXT));
           }
+          addBatchHints(errors);
           noteErrorLines(last, errors, batch === text ? 0 : 1);
           reject(last);
         });

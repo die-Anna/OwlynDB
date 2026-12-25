@@ -51,7 +51,7 @@ import {
   withTimeout,
   WriteOp,
 } from './common';
-import { calledNames } from '../../shared/sql-guard';
+import { calledNames, sideEffectCalls } from '../../shared/sql-guard';
 import { splitSql } from '../../shared/sql-splitter';
 import type { ExportCell } from '../export';
 import { openTunnelForPg } from './tunnel';
@@ -1136,7 +1136,12 @@ class PostgresSession extends BaseSession {
     // maxRows 0 = alle Zeilen (Einspielen, Kopieren): dann keine Zeilengrenze über den Cursor
     if (maxRows <= 0 || !RETURNS_ROWS.test(code) || SIMPLE_ONLY.test(code) || splitSql(sql, 'postgres').length > 1) return this.execSimple(sql, maxRows);
     // Funktionen, die schreiben können: der Cursor führte sie nur für max. Zeilen + 1 aus, und das würde festgeschrieben
-    const writers = this.readOnly || !MAY_CALL.test(code) ? [] : await this.writingFunctions(sql);
+    let writers: string[] = [];
+    if (!this.readOnly && MAY_CALL.test(code)) {
+      // eingebaute (nextval & Co.) zeigt schon der Text, für alle übrigen fragt der Katalog
+      writers = sideEffectCalls(sql, 'postgres');
+      if (!writers.length) writers = await this.writingFunctions(sql);
+    }
     if (this.cancelRequested) throw new Error(ABORTED);
     if (writers.length) {
       const out = await this.execSimple(sql, maxRows);
@@ -1181,15 +1186,17 @@ class PostgresSession extends BaseSession {
            JOIN pg_catalog.pg_language l ON l.oid = p.prolang
           WHERE p.proname IN (${names.map((n) => this.client.escapeLiteral(n)).join(', ')}) AND p.provolatile = 'v'
             AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND l.lanname NOT IN ('c', 'internal')
-          ORDER BY 1`,
+          ORDER BY 1;
+         ${close}`,
       )) as unknown as pg.QueryResult<{ name: string }>[];
       found = r[2].rows.map((x) => x.name);
     } catch (e) {
       if (this.isConnectionLoss(e)) throw e;
+      // der Rest des Textes lief nicht mehr: Transaktion bzw. Savepoint eigens zurücknehmen
+      await this.client.query(close).catch((c) => {
+        if (this.isConnectionLoss(c)) throw c;
+      });
     }
-    await this.client.query(close).catch((e) => {
-      if (this.isConnectionLoss(e)) throw e;
-    });
     return found;
   }
 

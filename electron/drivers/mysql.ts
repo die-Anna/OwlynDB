@@ -21,7 +21,7 @@ import type {
   SearchHit,
   ServerSession,
 } from '../../shared/api-types';
-import { calledNames, type StoredFunction, writingFunctionNames } from '../../shared/sql-guard';
+import { calledNames, sideEffectCalls, type StoredFunction, writingFunctionNames } from '../../shared/sql-guard';
 import { literal } from '../../shared/sql-util';
 import { mysqlJsonPlan, mysqlTreePlan } from '../plan';
 import {
@@ -33,6 +33,7 @@ import {
   DriverConfig,
   ExecResult,
   erModelFrom,
+  errorText,
   KILL_TEXT,
   groupIncoming,
   MetaDriver,
@@ -1129,13 +1130,20 @@ class MysqlSession extends BaseSession {
 
   /**
    * Welche Anweisungen rufen eine Funktion auf, die schreiben kann? Die Liste gilt höchstens eine Minute und nicht über
-   * CREATE/ALTER/DROP FUNCTION in diesem Tab hinaus. Lässt sie sich nicht lesen, gilt die Zeilengrenze wie sonst.
+   * CREATE/ALTER/DROP FUNCTION in diesem Tab hinaus. Lässt sie sich nicht lesen, gilt die Zeilengrenze wie sonst – und
+   * auch das Scheitern wird so lange gemerkt, sonst wartete jeder Lauf erneut. Eingebaute (GET_LOCK …) zeigt der Text.
    */
   private async findWritingCalls(statements: StatementInput[]): Promise<void> {
-    const calls = statements
-      .filter((s) => RETURNS_ROWS.test(withoutLeadingComments(s.sql)))
-      .map((s) => ({ sql: s.sql, names: calledNames(s.sql, 'mysql') }))
-      .filter((c) => c.names.length);
+    const calls: { sql: string; names: string[] }[] = [];
+    for (const { sql } of statements) {
+      if (!RETURNS_ROWS.test(withoutLeadingComments(sql))) continue;
+      const builtIn = sideEffectCalls(sql, 'mysql');
+      if (builtIn.length) this.calling.set(sql, builtIn);
+      else {
+        const names = calledNames(sql, 'mysql');
+        if (names.length) calls.push({ sql, names });
+      }
+    }
     if (!calls.length) return;
     // erst in diesem Lauf angelegt: noch nicht im Katalog, also vorsichtshalber als schreibend
     const created = new Set<string>();
@@ -1150,8 +1158,14 @@ class MysqlSession extends BaseSession {
         // mit Funktions-DDL im Lauf ist die Liste gleich wieder veraltet
         const changes = statements.some((s) => FUNCTION_DDL.test(withoutLeadingComments(s.sql)));
         this.writerCache = changes ? undefined : { at: Date.now(), names: writers };
-      } catch {
+      } catch (e) {
         writers = new Set();
+        this.writerCache = { at: Date.now(), names: writers };
+        const why = errorText(e).split('\n')[0].replace(/\.$/, '').slice(0, 120);
+        this.messages.push(
+          `Die gespeicherten Funktionen ließen sich nicht lesen (${why}). ` +
+            '„max. Zeilen“ beendet deshalb auch Anweisungen mit Funktionen, die Daten ändern.',
+        );
       }
     }
     for (const c of calls) {

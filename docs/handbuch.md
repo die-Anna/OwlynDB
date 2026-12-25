@@ -132,6 +132,9 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
   Funktionen, die erst in einer View oder einem Trigger aufgerufen werden, und bei MySQL/MariaDB solche, die ein anderes Programm in
   der letzten Minute angelegt hat. Wurde eine Anweisung nach *max. Zeilen* beendet, sagt das die Statuszeile („… danach beendet, der
   Rest wurde nicht gelesen“).
+  Zu Ende laufen auch Abfragen mit eingebauten Funktionen, die etwas bewirken, wie `nextval`, `setval` oder `pg_advisory_lock`
+  (PostgreSQL) bzw. `GET_LOCK` und `NEXTVAL` (MySQL/MariaDB). Lässt sich bei MySQL/MariaDB die Liste der gespeicherten Funktionen nicht
+  lesen, sagen es die Meldungen; bis zu einer Minute lang enden dann auch Abfragen mit schreibenden Funktionen bei *max. Zeilen*.
   Binärwerte bis 1 KB erscheinen ganz, längere gekürzt. Texte erscheinen bis 1 MiB ganz; längere sind gekennzeichnet, in
   der Tabellenansicht lässt sich eine solche Zelle nicht bearbeiten, und der Export der geladenen Zeilen speichert sie gekürzt (mit
   Hinweis).

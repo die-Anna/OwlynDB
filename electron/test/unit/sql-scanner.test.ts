@@ -2,7 +2,7 @@
    shared/sql-guard.ts (readOnlyViolation, riskyStatements, batchHasSeveralStatements) und shared/sql-splitter.ts */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { batchHasSeveralStatements, calledNames, readOnlyViolation, riskyStatements, writingFunctionNames } from '../../../shared/sql-guard';
+import { batchHasSeveralStatements, calledNames, readOnlyViolation, riskyStatements, sideEffectCalls, writingFunctionNames } from '../../../shared/sql-guard';
 import { splitSql } from '../../../shared/sql-splitter';
 
 const allowed = (sql: string, d: 'mysql' | 'postgres' | 'mssql') => assert.equal(readOnlyViolation(sql, d), null, sql);
@@ -44,6 +44,19 @@ test('Funktionsaufrufe: Name vor der Klammer, nicht in Zeichenketten und Komment
   assert.deepEqual(my("SELECT 'merke(1)', 'a\\'merke(2)' # merke(3)\n-- merke(4)\n/* merke(5) */"), []);
   assert.deepEqual(my('SELECT /*! merke(1) */ 1'), ['merke']);
   assert.deepEqual(my('SELECT 2(1)'), []);
+});
+
+// Review 25.12.2026, #1
+test('eingebaute Funktionen mit Nebenwirkung: je Datenbank, ohne Schema, nicht in Zeichenketten', () => {
+  const pg = (sql: string) => sideEffectCalls(sql, 'postgres');
+  assert.deepEqual(pg(`SELECT NextVal('s'), pg_catalog.pg_advisory_lock(1), "setval"('s', 1), dblink_exec('x')`), [
+    'nextval',
+    'pg_advisory_lock',
+    'setval',
+    'dblink_exec',
+  ]);
+  assert.deepEqual(pg("SELECT random(), now(), 'nextval(1)', get_lock(1) -- setval(1)"), []);
+  assert.deepEqual(sideEffectCalls("SELECT GET_LOCK('a', 0), NEXT  VALUE FOR nummern, pg_notify(1)", 'mysql'), ['get_lock', 'next value for']);
 });
 
 // Review 25.12.2026, #1

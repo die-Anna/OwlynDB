@@ -352,6 +352,24 @@ const WRITE_WORDS: Record<Dialect, RegExp> = {
 const SIDE_EFFECT_FUNCTIONS =
   /\b(PG_(TERMINATE|CANCEL|RELOAD|ROTATE|SWITCH|PROMOTE|CREATE|DROP|FILE|ADVISORY|TRY_ADVISORY|REPLICATION|NOTIFY|LOG|STAT_RESET|BACKUP|START_BACKUP|STOP_BACKUP|LOGICAL|IMPORT|COPY|WAL_REPLAY|XLOG_REPLAY|CATALOG\.PG_(TERMINATE|CANCEL|RELOAD|ADVISORY|TRY_ADVISORY|STAT_RESET))\w*|BRIN_SUMMARIZE\w*|BRIN_DESUMMARIZE\w*|GIN_CLEAN_PENDING_LIST|SET_CONFIG|NEXTVAL|SETVAL|LO_\w+|DBLINK\w*|GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS)\s*\(|\bNEXT\s+VALUE\s+FOR\b/;
 
+/** davon gibt es diese bei MySQL/MariaDB (Benutzersperren, Sequenzen von MariaDB), alle übrigen bei PostgreSQL */
+const MYSQL_SIDE_EFFECT = /^(get_lock|release_lock|release_all_locks|nextval|setval|next value for)$/;
+const NOT_IN_POSTGRES = /^(get_lock|release_lock|release_all_locks|next value for)$/;
+
+/**
+ * Eingebaute Funktionen mit Nebenwirkung aus SIDE_EFFECT_FUNCTIONS, die eine Anweisung aufruft (klein, ohne Schema).
+ * Sie stehen in keinem Katalog gespeicherter Funktionen und dürfen trotzdem nicht bei der Zeilengrenze enden.
+ */
+export function sideEffectCalls(sql: string, dialect: Dialect): string[] {
+  const code = codeOnly(sql, dialect, true).toUpperCase();
+  const out = new Set<string>();
+  for (const m of code.matchAll(new RegExp(SIDE_EFFECT_FUNCTIONS.source, 'g'))) {
+    const name = m[0].replace(/\s*\($/, '').replace(/^.*\./, '').replace(/\s+/g, ' ').toLowerCase();
+    if (dialect === 'mysql' ? MYSQL_SIDE_EFFECT.test(name) : !NOT_IN_POSTGRES.test(name)) out.add(name);
+  }
+  return [...out];
+}
+
 /**
  * Nur-lesen-Modus: Grund, warum die Anweisung nicht laufen darf, oder null.
  * Erste Schicht vor dem Senden; zusätzlich läuft jede Ausführung in einer Transaktion, die zurückgerollt wird.

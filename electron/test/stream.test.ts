@@ -5,10 +5,12 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import mysql from 'mysql2/promise';
+import pg from 'pg';
 import type { Dialect, ExportOptions, QueryRun } from '../../shared/api-types';
 import { ConnectionStore } from '../connection-store';
 import { createDriver } from '../drivers';
 import { TEXT_LIMIT } from '../drivers/common';
+import { MysqlDriver } from '../drivers/mysql';
 import { Manager } from '../manager';
 import { assertTestContainers } from './guard';
 
@@ -250,6 +252,49 @@ async function mysqlTests(t: 'mysql' | 'mariadb') {
     await run(sid, 'ROLLBACK');
   });
 
+  // Review 25.12.2026, #1
+  await step('eingebaute Funktion mit Nebenwirkung: läuft zu Ende; RAND() und NOW() begrenzen wie bisher', async () => {
+    const r = await run(sid, "SELECT GET_LOCK(CONCAT('stream_', id), 0) AS l FROM quelle ORDER BY id");
+    assert.equal(r.results[0].totalRows, 5000);
+    assert.equal(Number((await run(sid, "SELECT IS_USED_LOCK('stream_5000') IS NOT NULL AS u")).results[0].rows[0][0]), 1);
+    assert.deepEqual(r.messages, [
+      `Die Anweisung ruft „get_lock“ auf; die Funktion kann Daten ändern. Sie lief deshalb zu Ende, angezeigt sind die ersten ${THOUSAND} Zeilen.`,
+    ]);
+    await run(sid, 'SELECT RELEASE_ALL_LOCKS()');
+    const plain = await run(sid, 'SELECT RAND(), NOW() FROM quelle');
+    assert.equal(plain.results[0].totalRows, undefined);
+    assert.deepEqual(plain.messages, []);
+  });
+
+  // Review 25.12.2026, #1
+  await step('Liste der Funktionen nicht lesbar: einmal gemeldet, eine Minute lang nicht erneut gefragt', async () => {
+    const proto = MysqlDriver.prototype as unknown as { storedFunctions: () => Promise<unknown> };
+    const original = proto.storedFunctions;
+    let asked = 0;
+    proto.storedFunctions = async () => {
+      asked++;
+      throw new Error('Zugriff verweigert.');
+    };
+    const other = await connect(t);
+    try {
+      await run(other.sid, 'USE stream_test');
+      const first = await run(other.sid, 'SELECT schaue(id) FROM quelle');
+      const second = await run(other.sid, 'SELECT merke(id) FROM quelle');
+      assert.equal(asked, 1);
+      assert.deepEqual(first.messages, [
+        'Die gespeicherten Funktionen ließen sich nicht lesen (Zugriff verweigert). „max. Zeilen“ beendet deshalb auch Anweisungen mit ' +
+          'Funktionen, die Daten ändern.',
+      ]);
+      assert.deepEqual(second.messages, []);
+      assert.equal(second.results[0].totalRows, undefined, 'mit Zeilengrenze wie sonst');
+      const builtIn = await run(other.sid, "SELECT GET_LOCK(CONCAT('stream_', id), 0) FROM quelle");
+      assert.equal(builtIn.results[0].totalRows, 5000, 'eingebaute auch ohne Liste');
+    } finally {
+      proto.storedFunctions = original;
+      await manager.closeSession(other.sid);
+    }
+  });
+
   await step('ROW_COUNT() und Warnungen überstehen den nächsten Lauf', async () => {
     await run(sid, ['CREATE TEMPORARY TABLE w (x INT)', 'SELECT 1']);
     await run(sid, 'INSERT INTO w VALUES (1),(2),(3)');
@@ -418,6 +463,61 @@ async function postgresTests() {
     await run(sid, 'ROLLBACK');
     assert.equal((await run(sid, "SELECT current_setting('statement_timeout') AS t")).results[0].rows[0][0], '0');
     await run(sid, ['DROP SCHEMA stream_fn CASCADE', 'RESET search_path']);
+  });
+
+  // Review 25.12.2026, #1
+  await step('eingebaute Funktion mit Nebenwirkung: läuft zu Ende; random() und now() begrenzen wie bisher', async () => {
+    await run(sid, ['DROP SEQUENCE IF EXISTS stream_seq', 'CREATE SEQUENCE stream_seq']);
+    const r = await run(sid, "SELECT nextval('stream_seq') FROM generate_series(1, 5000)");
+    assert.equal(r.results[0].totalRows, 5000);
+    assert.equal(Number((await run(sid, "SELECT currval('stream_seq')")).results[0].rows[0][0]), 5000);
+    assert.deepEqual(r.messages, [
+      `Die Anweisung ruft „nextval“ auf; die Funktion kann Daten ändern. Sie lief deshalb zu Ende, angezeigt sind die ersten ${THOUSAND} Zeilen.`,
+    ]);
+    for (const sql of ['SELECT random() FROM generate_series(1, 5000)', 'SELECT now() FROM generate_series(1, 5000)']) {
+      const plain = await run(sid, sql);
+      assert.equal(plain.results[0].totalRows, undefined, sql);
+      assert.deepEqual(plain.messages, [], sql);
+    }
+    await run(sid, 'DROP SEQUENCE stream_seq');
+  });
+
+  // Review 25.12.2026, #1
+  await step('Frage nach den Funktionen: ein Weg; scheitert sie, bleibt die Transaktion offen und unverändert', async () => {
+    const client = pg.Client.prototype as unknown as { query: (...a: unknown[]) => unknown; escapeLiteral: (s: string) => string };
+    const { query, escapeLiteral } = client;
+    let sent: string[] = [];
+    client.query = function (this: unknown, ...a: unknown[]) {
+      if (typeof a[0] === 'string') sent.push(a[0]);
+      return query.apply(this, a);
+    };
+    try {
+      await run(sid, ['CREATE TEMP TABLE weg (x int)', 'BEGIN', 'INSERT INTO weg VALUES (1)', 'SET LOCAL statement_timeout = 12345']);
+      sent = [];
+      await run(sid, 'SELECT abs(g) FROM generate_series(1, 5000) g');
+      assert.equal(sent.length, 1, sent.join(' | '));
+      // die Katalogabfrage scheitert beim Ausführen, hinter dem Savepoint
+      client.escapeLiteral = () => '(1/0)::text';
+      sent = [];
+      const r = await run(sid, 'SELECT abs(g) FROM generate_series(1, 5000) g');
+      assert.equal(sent.length, 2, sent.join(' | '));
+      assert.equal(r.results[0].rows.length, 1000);
+      assert.equal(r.results[0].totalRows, undefined);
+      assert.equal(r.inTransaction, true);
+      client.escapeLiteral = escapeLiteral;
+      const after = await run(sid, "SELECT current_setting('statement_timeout'), (SELECT count(*) FROM weg)");
+      assert.deepEqual(after.results[0].rows[0].map(String), ['12345ms', '1']);
+      await run(sid, 'ROLLBACK');
+      // ohne offene Transaktion
+      client.escapeLiteral = () => '(1/0)::text';
+      const idle = await run(sid, 'SELECT abs(g) FROM generate_series(1, 5000) g');
+      assert.equal(idle.results[0].rows.length, 1000);
+      assert.equal(idle.inTransaction, false);
+    } finally {
+      client.query = query;
+      client.escapeLiteral = escapeLiteral;
+    }
+    await run(sid, 'DROP TABLE weg');
   });
 
   await step('Export: alles noch einmal, bytea vollständig', async () => {

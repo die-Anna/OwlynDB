@@ -481,8 +481,10 @@ kommen nicht doppelt; eine Abfrage mit gleichem Namen, aber anderem Text heißt 
   treffen – über den Schlüssel und, wo exakt vergleichbar, die alten Werte der geänderten Spalten; trifft eine keine oder mehrere Zeilen
   (inzwischen geändert oder gelöscht), wird alles zurückgerollt. Bei *Nur lesen* ist Bearbeiten gesperrt.
 - **Abfrage-Tabs:** führen nur aus, was du mit F5/Strg+Enter/Knopf startest (Tastenkürzel nur im Tab mit dem Fokus). Vor `DELETE`/`UPDATE` ohne `WHERE`,
-  `DROP` und `TRUNCATE` fragt das Programm nach (Heuristik, kein Ersatz für Rechte). Strg+Enter auf einer Leerzeile
-  führt nichts aus. „Transaktion offen“ steht in der Werkzeugleiste; Schließen von Tab oder Programm fragt dann nach.
+  `DROP` und `TRUNCATE` fragt das Programm nach (Heuristik, kein Ersatz für Rechte).
+  Strg+Enter hinter einer Anweisung auf derselben Zeile (auch im Kommentar dort) führt diese aus; ein Kommentar direkt darüber gehört
+  zu ihr. Auf einer Leerzeile und in einem durch eine Leerzeile abgesetzten Kommentar läuft nichts.
+  „Transaktion offen“ steht in der Werkzeugleiste; Schließen von Tab oder Programm fragt dann nach.
 - **Ausführungsplan:** ohne Laufzeit wird nichts ausgeführt (`EXPLAIN`; SQL Server `SET SHOWPLAN_XML ON`, danach wieder
   `OFF` – klappt das nicht, wird die Sitzung vor dem nächsten Ausführen neu aufgebaut). Mit Laufzeit läuft die Anweisung wirklich
   (`EXPLAIN ANALYZE`, MariaDB `ANALYZE`, SQL Server `SET STATISTICS XML ON`). Bei *Nur lesen* gelten dieselben Regeln wie beim

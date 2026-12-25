@@ -82,7 +82,7 @@ function splitterTests() {
     }),
     step('Strg+Enter auf Leerzeile führt nichts aus', () => {
       const t = 'SELECT 1;\n\nDELETE FROM x;';
-      assert.equal(statementAt(splitSql(t, 'mysql'), t, t.indexOf('\n\n') + 1), undefined);
+      assert.equal(statementAt(splitSql(t, 'mysql'), t, t.indexOf('\n\n') + 1, 'mysql'), undefined);
     }),
     step('MySQL: "--" ohne Leerzeichen ist kein Kommentar', () => {
       assert.deepEqual(splitSql('SELECT 5--3;\nSELECT 2;', 'mysql').map((x) => x.sql), ['SELECT 5--3', 'SELECT 2']);

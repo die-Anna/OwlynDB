@@ -36,7 +36,7 @@ export function pickStatements(r: PickRequest): Picked | null {
   } else {
     stmts = split(r.text);
     if (r.mode === 'current') {
-      const s = statementAt(stmts, r.text, r.cursor);
+      const s = statementAt(stmts, r.text, r.cursor, r.dialect);
       stmts = s ? [s] : [];
     }
   }

@@ -91,7 +91,7 @@ test('offene Zeichenkette, offener Kommentar und offenes Dollar-Quote am Ende: k
 test('statementAt: Cursor in, am Ende und hinter einer Anweisung; Leerzeile führt nichts aus', () => {
   const text = 'SELECT 1; SELECT 2;\n\nDELETE FROM t;  \nSELECT 4';
   const s = splitSql(text, 'mysql');
-  const at = (offset: number) => statementAt(s, text, offset)?.sql;
+  const at = (offset: number) => statementAt(s, text, offset, 'mysql')?.sql;
   assert.equal(at(0), 'SELECT 1');
   assert.equal(at(text.indexOf('1;')), 'SELECT 1');
   assert.equal(at(text.indexOf('1;') + 1), 'SELECT 1', 'am Ende (vor dem ;)');
@@ -100,7 +100,44 @@ test('statementAt: Cursor in, am Ende und hinter einer Anweisung; Leerzeile füh
   assert.equal(at(text.indexOf('\n\n') + 1), undefined, 'Leerzeile');
   assert.equal(at(text.indexOf('t;') + 4), 'DELETE FROM t', 'Leerzeichen hinter dem ; zählen zur Zeile');
   assert.equal(at(text.length), 'SELECT 4');
-  assert.equal(statementAt([], '', 0), undefined);
+  assert.equal(statementAt([], '', 0, 'mysql'), undefined);
+});
+
+// Review 25.12.2026, #279
+test('statementAt: Kommentar am Zeilenende zählt zur vorigen, abgesetzte Kommentare und Leerzeilen führen nichts aus', () => {
+  for (const dialect of ['mysql', 'postgres', 'mssql'] as const) {
+    for (const eol of ['\n', '\r\n']) {
+      const text = [
+        'UPDATE kunden SET aktiv = 1 WHERE id = 7; -- erledigt',
+        'DELETE FROM kunden WHERE aktiv = 0;',
+        '-- Aufräumen nur bei Bedarf',
+        '',
+        '/* Block',
+        '   darüber */',
+        '  DELETE FROM artikel;',
+        'SELECT 1; /* dahinter */',
+        '',
+        '-- am Ende',
+      ].join(eol);
+      const s = splitSql(text, dialect);
+      const at = (needle: string, plus = 0) => statementAt(s, text, text.indexOf(needle) + plus, dialect)?.sql.split(/\r?\n/).at(-1);
+      const where = `${dialect} ${JSON.stringify(eol)}`;
+      const update = 'UPDATE kunden SET aktiv = 1 WHERE id = 7';
+      assert.equal(at('-- erledigt'), update, where);
+      assert.equal(at('-- erledigt', '-- erledigt'.length), update, where + ': Taste Ende');
+      assert.equal(at('DELETE FROM kunden'), 'DELETE FROM kunden WHERE aktiv = 0', where);
+      assert.equal(at('-- Aufräumen', 3), undefined, where + ': abgesetzter Kommentar');
+      assert.equal(at(eol + eol + '/*', eol.length), undefined, where + ': Leerzeile');
+      assert.equal(at('/* Block'), '  DELETE FROM artikel', where + ': Kommentar direkt darüber');
+      assert.equal(at('darüber'), '  DELETE FROM artikel', where);
+      assert.equal(at('  DELETE FROM artikel'), '  DELETE FROM artikel', where + ': Einrückung');
+      assert.equal(at('/* dahinter */', 4), 'SELECT 1', where);
+      assert.equal(at('-- am Ende', 4), undefined, where);
+    }
+  }
+  // MySQL führt /*! … */ aus: das ist Code, kein Kommentar
+  const x = 'SELECT 1;\n\n/*!40101 SET NAMES utf8 */;';
+  assert.equal(statementAt(splitSql(x, 'mysql'), x, x.indexOf('40101'), 'mysql')?.sql, '/*!40101 SET NAMES utf8 */');
 });
 
 // ---------- Einspielen in Blöcken ----------

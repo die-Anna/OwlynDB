@@ -208,21 +208,33 @@ export function splitSql(text: string, dialect: Dialect, initialDelimiter = ';',
   return out;
 }
 
-/** Anweisung unter dem Cursor; steht der Cursor dahinter auf derselben Zeile, zählt die vorherige. */
-export function statementAt(statements: SplitStatement[], text: string, offset: number): SplitStatement | undefined {
-  for (const s of statements) {
-    if (offset >= s.start && offset <= s.end) return s;
+/**
+ * Anweisung unter dem Cursor. Hinter ihrem Ende zählt auf derselben Zeile sie, auch in einem Kommentar dort. Ein
+ * Kommentarblock ohne Leerzeile direkt über einer Anweisung gehört zu ihr. Sonst (Leerzeile, abgesetzter Kommentar)
+ * nichts – sonst liefe die Anweisung darunter, womöglich ein DELETE.
+ */
+export function statementAt(statements: SplitStatement[], text: string, offset: number, dialect: Dialect): SplitStatement | undefined {
+  // Stelle des ersten Codes: davor stehen in der Anweisung nur Kommentare
+  const codeAt = (s: SplitStatement) => s.start + codeStart(s.sql, dialect, true);
+  const inCode = statements.find((s) => offset >= codeAt(s) && offset <= s.end);
+  if (inCode) return inCode;
+  const before = statements.filter((s) => s.end <= offset).at(-1);
+  if (before && !text.slice(before.end, offset).includes('\n')) return before;
+  return statements.find((s) => offset <= s.end && offset >= commentBlockStart(text, s.start, codeAt(s), dialect));
+}
+
+/** Anfang der ersten Zeile des Blocks ohne Leerzeile, der mit der Codezeile (code) endet und zur Anweisung gehört */
+function commentBlockStart(text: string, start: number, code: number, dialect: Dialect): number {
+  const lineStart = (at: number) => (at <= 0 ? 0 : text.lastIndexOf('\n', at - 1) + 1);
+  let from = lineStart(code);
+  while (from > 0) {
+    const prev = lineStart(from - 1);
+    const line = text.slice(prev, from - 1).trim();
+    // Elasticsearch: „#“- und „//“-Zeilen nimmt splitEs vorher aus dem SQL heraus
+    if (!line || (start >= from && !(dialect === 'elasticsearch' && /^(#|\/\/)/.test(line)))) break;
+    from = prev;
   }
-  // Cursor hinter dem Semikolon oder in einer Leerzeile: nächstgelegene Anweisung davor auf derselben Zeile
-  let best: SplitStatement | undefined;
-  for (const s of statements) {
-    if (s.end <= offset) {
-      const between = text.slice(s.end, offset);
-      if (!between.includes('\n')) best = s;
-    }
-  }
-  // Cursor auf einer Leerzeile: nichts ausführen (früher lief hier die nächste Anweisung – womöglich ein DELETE)
-  return best;
+  return from;
 }
 
 /** Blockkommentar überspringen; PostgreSQL und SQL Server erlauben Verschachtelung */

@@ -34,6 +34,18 @@ test('Anweisung unter dem Cursor (Strg+Enter): darin, dahinter auf derselben Zei
   assert.deepEqual(pick(crlf, 'current', crlf.length)?.input, [{ sql: 'SELECT 2', offset: 11 }]);
 });
 
+// Review 25.12.2026, #279
+test('Strg+Enter in Kommentaren: nie die Anweisung in der nächsten Zeile, auch im SQL der Elasticsearch-Konsole', () => {
+  const text = 'SELECT 1; -- erledigt\nDELETE FROM kunden WHERE aktiv = 0;';
+  for (const d of ['mysql', 'postgres', 'mssql', 'elasticsearch'] as const) {
+    assert.deepEqual(sqls(pick(text, 'current', text.indexOf('\n'), d)), ['SELECT 1'], d);
+  }
+  const es = 'GET /idx/_count\n\n# Kunden\nSELECT * FROM kunden;\n-- später\n\nSELECT * FROM artikel';
+  const at = (needle: string) => sqls(pick(es, 'current', es.indexOf(needle) + 1, 'elasticsearch'));
+  assert.deepEqual(at('# Kunden'), ['SELECT * FROM kunden'], 'Kommentar direkt darüber');
+  assert.equal(at('-- später'), null, 'abgesetzter Kommentar');
+});
+
 test('Markierung hat Vorrang – auch bei Strg+Enter; Offsets bleiben die des ganzen Texts', () => {
   const text = 'SELECT 1; SELECT 2; SELECT 3';
   const from = text.indexOf('SELECT 2');

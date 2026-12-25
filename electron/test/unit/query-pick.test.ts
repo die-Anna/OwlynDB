@@ -61,6 +61,34 @@ test('Markierung hat Vorrang – auch bei Strg+Enter; Offsets bleiben die des ga
   assert.deepEqual(sqls(pick(text, 'current', 0, 'mysql', { start: 5, end: 5 })), ['SELECT 1']);
 });
 
+// Review 25.12.2026, #31
+test('SQL Server: alles und Markierung gehen als Batch bis GO, Strg+Enter nimmt die einzelne Anweisung', () => {
+  const text = "IF DB_NAME() <> 'test' RETURN;\nDELETE FROM kunden WHERE alt = 1;\nGO\nDECLARE @id int = 5;\nSELECT @id;";
+  const first = "IF DB_NAME() <> 'test' RETURN;\nDELETE FROM kunden WHERE alt = 1;";
+  const second = 'DECLARE @id int = 5;\nSELECT @id;';
+  const all = pick(text, 'all', 0, 'mssql');
+  assert.deepEqual(all?.input, [
+    { sql: first, offset: 0 },
+    { sql: second, offset: text.indexOf('DECLARE') },
+  ]);
+  const selection = { start: text.indexOf('DECLARE'), end: text.length };
+  for (const mode of ['all', 'current'] as const) assert.deepEqual(sqls(pick(text, mode, 0, 'mssql', selection)), [second], mode);
+  assert.deepEqual(sqls(pick(text, 'current', text.indexOf('DELETE'), 'mssql')), ['DELETE FROM kunden WHERE alt = 1']);
+  // die anderen Datenbanken trennen weiter an „;“
+  for (const d of ['mysql', 'postgres'] as const) assert.equal(pick('SELECT 1; SELECT 2;', 'all', 0, d)?.input.length, 2, d);
+});
+
+test('SQL Server: die Rückfrage sieht jede Anweisung eines Batches und nennt sie', () => {
+  const w = (text: string, analyze = false) => executeWarnings(pick(text, 'all', 0, 'mssql')!, 'mssql', { readOnly: false, analyze });
+  const lead = 'DECLARE @grenze int = 5; SELECT * FROM artikel WHERE preis > @grenze AND bestand > @grenze AND gesperrt = 0;\n';
+  const after = 'SELECT * FROM bestellungen WHERE id = @grenze';
+  assert.deepEqual(w(`${lead}DELETE FROM kunden;\n${after}`), ['DELETE ohne WHERE: DELETE FROM kunden']);
+  assert.deepEqual(w(lead + 'TRUNCATE TABLE kunden; DROP TABLE artikel'), ['TRUNCATE: TRUNCATE TABLE kunden', 'DROP: DROP TABLE artikel']);
+  assert.deepEqual(w(lead + 'UPDATE kunden SET aktiv = 0 WHERE id = @grenze'), []);
+  const [running] = w(lead + 'UPDATE kunden SET aktiv = 0 WHERE id = @grenze', true);
+  assert.match(running, /^Mit Laufzeit .*: UPDATE kunden SET aktiv = 0 WHERE id = @grenze$/);
+});
+
 test('Elasticsearch: Konsolen-Anfragen und SQL nebeneinander', () => {
   const text = 'GET /idx/_search\n{\n  "query": { "match_all": {} }\n}\n\nGET /idx/_count\n\nSELECT * FROM idx';
   const all = pick(text, 'all', 0, 'elasticsearch');
@@ -99,13 +127,8 @@ test('Plan mit Laufzeit: schreibende Anweisung wird genannt, lesende nicht', () 
 
 test('SQL Server „GO n“: die Anweisungen des Batches laufen als Gruppe n-mal (wie in SSMS)', () => {
   const text = 'INSERT INTO t VALUES (1); INSERT INTO t VALUES (2);\nGO 2\nSELECT 1';
-  assert.deepEqual(sqls(pick(text, 'all', 0, 'mssql')), [
-    'INSERT INTO t VALUES (1)',
-    'INSERT INTO t VALUES (2)',
-    'INSERT INTO t VALUES (1)',
-    'INSERT INTO t VALUES (2)',
-    'SELECT 1',
-  ]);
+  const batch = 'INSERT INTO t VALUES (1); INSERT INTO t VALUES (2);';
+  assert.deepEqual(sqls(pick(text, 'all', 0, 'mssql')), [batch, batch, 'SELECT 1']);
   // Strg+Enter auf der zweiten: sie allein, mit der Zahl ihres Batches; Offsets bleiben die der Anweisung
   const at = text.indexOf('INSERT INTO t VALUES (2)');
   assert.deepEqual(pick(text, 'current', at + 3, 'mssql')?.input, [
@@ -113,5 +136,5 @@ test('SQL Server „GO n“: die Anweisungen des Batches laufen als Gruppe n-mal
     { sql: 'INSERT INTO t VALUES (2)', offset: at },
   ]);
   // markiert ohne GO-Zeile: einmal
-  assert.deepEqual(sqls(pick(text, 'current', 0, 'mssql', { start: 0, end: text.indexOf('\nGO') })), ['INSERT INTO t VALUES (1)', 'INSERT INTO t VALUES (2)']);
+  assert.deepEqual(sqls(pick(text, 'current', 0, 'mssql', { start: 0, end: text.indexOf('\nGO') })), [batch]);
 });

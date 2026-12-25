@@ -27,12 +27,16 @@ export interface Picked {
 
 /** Eine Markierung hat immer Vorrang, sonst alles (all) bzw. die Anweisung unter dem Cursor (current); null = nichts */
 export function pickStatements(r: PickRequest): Picked | null {
-  const split = (t: string): SplitStatement[] => (r.dialect === 'elasticsearch' ? splitEs(t) : splitSql(t, r.dialect));
+  // SQL Server: „alles“ und eine Markierung trennen nur an GO (wie SSMS) – sonst gingen Variablen verloren, und RETURN
+  // hielte die folgenden Teile nicht auf. Die Anweisung unter dem Cursor endet auch am „;“.
+  const marked = !!r.selection && r.selection.end > r.selection.start;
+  const split = (t: string): SplitStatement[] =>
+    r.dialect === 'elasticsearch' ? splitEs(t) : splitSql(t, r.dialect, ';', marked || r.mode === 'all');
   let base = 0;
   let stmts: SplitStatement[];
-  if (r.selection && r.selection.end > r.selection.start) {
-    base = r.selection.start;
-    stmts = split(r.text.slice(r.selection.start, r.selection.end));
+  if (marked) {
+    base = r.selection!.start;
+    stmts = split(r.text.slice(r.selection!.start, r.selection!.end));
   } else {
     stmts = split(r.text);
     if (r.mode === 'current') {
@@ -66,8 +70,11 @@ export const SEVERAL_IN_BATCH = 'Ohne „;“ oder GO gehören mehrere Zeilen zu
  */
 export function executeWarnings(picked: Picked, dialect: Dialect, opts: { readOnly: boolean; analyze?: boolean }): string[] {
   if (opts.readOnly || dialect === 'elasticsearch') return [];
-  const sqls = picked.input.map((s) => s.sql);
-  const warnings = [...(picked.single && batchHasSeveralStatements(sqls[0], dialect) ? [SEVERAL_IN_BATCH] : []), ...riskyStatements(sqls, dialect)];
+  const batches = picked.input.map((s) => s.sql);
+  // SQL Server: die Rückfrage sieht jede Anweisung eines Batches einzeln und nennt sie, nicht den Anfang des Batches
+  const sqls = dialect === 'mssql' ? batches.flatMap((b) => splitSql(b, dialect).map((s) => s.sql)) : batches;
+  const several = picked.single && batchHasSeveralStatements(batches[0], dialect);
+  const warnings = [...(several ? [SEVERAL_IN_BATCH] : []), ...riskyStatements(sqls, dialect)];
   if (opts.analyze) {
     const writing = sqls.find((s) => readOnlyViolation(s, dialect));
     if (writing) warnings.unshift(`Mit Laufzeit wird die Anweisung wirklich ausgeführt und kann Daten ändern: ${writing.replace(/\s+/g, ' ').trim().slice(0, 90)}`);

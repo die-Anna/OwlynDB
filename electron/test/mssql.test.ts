@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ConnectionInput, JobStatus } from '../../shared/api-types';
+import { pickStatements } from '../../shared/query-pick';
 import { ConnectionStore } from '../connection-store';
 import { Manager } from '../manager';
 import { assertTestContainers } from './guard';
@@ -309,6 +310,62 @@ async function main() {
     await new Promise((r) => setTimeout(r, 500));
     const running = await scalar(id, db, "SELECT COUNT(*) FROM sys.dm_exec_requests r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t WHERE t.text LIKE '%REPLICATE(''x'', 2000) AS pad%' AND r.session_id <> @@SPID");
     assert.equal(Number(running), 0, 'Anfrage läuft auf dem Server weiter');
+  });
+
+  // Review 25.12.2026, #31
+  await step('Abfrage-Tab: „alles“ läuft als Batch – Variablen, RETURN, PRINT, Zeilengrenze', async () => {
+    await run(id, db, ['CREATE TABLE kunden (id int PRIMARY KEY, alt int NOT NULL)', 'INSERT INTO kunden VALUES (1, 1), (2, 0), (3, 0)']);
+    const { sessionId } = await m.openSession(id, db);
+    try {
+      const all = (text: string, maxRows = 100) =>
+        m.runQuery(sessionId, pickStatements({ text, mode: 'all', cursor: 0, dialect: 'mssql' })!.input, maxRows);
+      const vars = await all("DECLARE @x int = 5;\nPRINT 'vorher';\nSELECT @x AS x;\nSELECT id FROM kunden ORDER BY id;", 2);
+      assert.equal(vars.statements[0].error, undefined);
+      assert.deepEqual(vars.results.map((s) => [s.rows.map((r) => Number(r[0])), s.truncated]), [[[5], false], [[1, 2], true]]);
+      assert.ok(vars.messages.includes('vorher'), vars.messages.join(' | '));
+      const guarded = await all("IF DB_NAME() <> 'test' RETURN;\nDELETE FROM kunden WHERE alt = 1;");
+      assert.equal(guarded.statements[0].error, undefined);
+      assert.equal(Number(await scalar(id, db, 'SELECT COUNT(*) FROM kunden')), 3, 'RETURN beendet den ganzen Batch');
+    } finally {
+      await m.closeSession(sessionId);
+    }
+  });
+
+  await step('Fehler im Batch: Zeile, alle Meldungen und die Ergebnisse bleiben', async () => {
+    const { sessionId } = await m.openSession(id, db);
+    try {
+      const insert = 'INSERT INTO kunden VALUES (1, 0);\nINSERT INTO kunden VALUES (2, 0);';
+      const text = `SELECT id FROM kunden WHERE id = 1;\n${insert}\nSELECT 7 AS x;`;
+      const r = await m.runQuery(sessionId, [{ sql: text, offset: 0 }], 100);
+      const [s] = r.statements;
+      assert.equal(s.error?.match(/PRIMARY KEY/g)?.length, 2, s.error);
+      assert.deepEqual(r.results.map((x) => Number(x.rows[0][0])), [1, 7]);
+      assert.equal(s.resultSets, 2);
+      const bad = await m.runQuery(sessionId, [{ sql: 'SELECT 1 AS a;\n\nSELECT * FROM nichtda;', offset: 0 }], 100);
+      assert.equal(bad.results.length, 1);
+      const [from, to] = bad.statements[0].errorRanges![0];
+      assert.equal(bad.statements[0].sql.slice(from, to), 'nichtda');
+    } finally {
+      await m.closeSession(sessionId);
+    }
+  });
+
+  await step('Nur lesen: Schreibversuch hinter „;“ im Batch – nichts läuft', async () => {
+    const ro = (await store.save({ ...input, name: 'nur lesen', options: { ...input.options, readOnly: true } })).id;
+    const { sessionId } = await m.openSession(ro, db);
+    try {
+      for (const sql of ['SELECT 1; DELETE FROM kunden', 'SELECT 1; REVERT']) {
+        const r = await m.runQuery(sessionId, [{ sql, offset: 0 }], 10);
+        assert.match(r.statements[0].error ?? '', /^Nur lesen/, sql);
+        assert.equal(r.results.length, 0);
+      }
+      const reading = ';DECLARE @x int = 1;\nSELECT COUNT(*) AS n FROM kunden WHERE id >= @x;';
+      const ok = await m.runQuery(sessionId, [{ sql: reading, offset: 0 }], 10);
+      assert.equal(ok.statements[0].error, undefined);
+      assert.equal(Number(ok.results[0].rows[0][0]), 3);
+    } finally {
+      await m.closeSession(sessionId);
+    }
   });
 
   await schemaDump(id);

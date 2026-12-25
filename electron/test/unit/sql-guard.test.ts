@@ -40,6 +40,23 @@ test('Nur lesen: jede erlaubte Anfangsform je Dialekt', () => {
   for (const d of ['mysql', 'postgres', 'mssql'] as const) allowed(d, ['', '  ', ';', '/* nur Kommentar */', '-- x\n']);
 });
 
+// Review 25.12.2026, #31
+test('Nur lesen, SQL Server: in einem Batch muss jede Anweisung lesend sein', () => {
+  const v = (sql: string) => readOnlyViolation(sql, 'mssql');
+  assert.equal(v('DECLARE @x int = 1;\nSET @x = 2;\nSELECT @x;'), null);
+  assert.equal(v(';WITH a AS (SELECT 1 AS x) SELECT * FROM a'), null);
+  assert.equal(v('USE shop; SELECT * FROM kunden;'), null);
+  for (const sql of [
+    'SELECT 1; REVERT',
+    'SELECT 1; SETUSER',
+    'SELECT 1;\nADD SENSITIVITY CLASSIFICATION TO dbo.kunden.name WITH (LABEL = \'x\')',
+    'SELECT 1; END CONVERSATION @h',
+    'SELECT 1; DELETE FROM kunden WHERE id = 1',
+    'DECLARE @x int = 1; UPDATE kunden SET aktiv = @x',
+    'SELECT 1;\nROLLBACK',
+  ]) assert.ok(v(sql), sql);
+});
+
 test('Nur lesen: alles andere am Anfang wird abgelehnt', () => {
   refused(
     'mysql',

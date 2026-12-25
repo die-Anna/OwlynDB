@@ -1,5 +1,6 @@
 import type { Dialect } from './api-types';
 import { isConsoleRequest } from './es-console';
+import { splitSql } from './sql-splitter';
 
 /** Bezeichnerzeichen (Wortgrenzen, E'…'-Präfix, $tag$-Beginn) */
 const IDENT = /[A-Za-z0-9_$]/;
@@ -289,7 +290,19 @@ const SIDE_EFFECT_FUNCTIONS =
  * Erste Schicht vor dem Senden; zusätzlich läuft jede Ausführung in einer Transaktion, die zurückgerollt wird.
  */
 export function readOnlyViolation(sql: string, dialect: Dialect): string | null {
-  const code = codeOnly(sql, dialect).toUpperCase().trim().replace(/^[(\s]+/, '');
+  const why = violation(sql, dialect);
+  if (why || dialect !== 'mssql') return why;
+  // SQL Server: ein Batch führt mehrere Anweisungen aus – auch jede hinter einem „;“ muss lesend beginnen
+  for (const s of splitSql(sql, dialect)) {
+    const part = violation(s.sql, dialect);
+    if (part) return part;
+  }
+  return null;
+}
+
+function violation(sql: string, dialect: Dialect): string | null {
+  // „;WITH …“ am Anfang eines Batches ist übliches T-SQL
+  const code = codeOnly(sql, dialect).toUpperCase().trim().replace(dialect === 'mssql' ? /^[(\s;]+/ : /^[(\s]+/, '');
   if (!code || /^;*$/.test(code)) return null;
   const allowed =
     dialect === 'mysql' ? 'SELECT, WITH, SHOW, EXPLAIN, DESCRIBE, USE' : dialect === 'postgres' ? 'SELECT, WITH, SHOW, EXPLAIN, TABLE, VALUES' : 'SELECT, WITH, USE, DECLARE';

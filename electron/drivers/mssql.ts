@@ -210,6 +210,19 @@ function noteErrorLines(last: unknown, errors: unknown[], prefixLines: number): 
   });
 }
 
+/**
+ * Fehler in einem Batch: alle Meldungen nennen (nicht nur die letzte) und die bis dahin gelieferten Ergebnisse mitgeben.
+ * SQL Server führt die übrigen Anweisungen eines Batches nach vielen Fehlern weiter aus.
+ */
+function batchError(e: unknown, sets: ResultCollector[]): unknown {
+  if (!(e instanceof Error)) return e;
+  const x = e as Error & { statementErrors?: { message: string }[]; partialSets?: ExecResult['sets'] };
+  const all = [...new Set((x.statementErrors ?? []).map((s) => s.message).filter(Boolean))];
+  if (all.length > 1) x.message = all.join('\n');
+  if (sets.length) x.partialSets = sets.map((s) => s.result());
+  return x;
+}
+
 function poolConfig(cfg: DriverConfig, database: string | undefined, max: number, requestTimeout: number): sql.config {
   return {
     server: cfg.host,
@@ -1228,7 +1241,7 @@ class MssqlSession extends BaseSession {
     let cur: ResultCollector | undefined;
     /** Nummer der Ergebnismenge (ab 1), die abgebrochen werden darf; 0 = keine */
     const last = this.stopEarly && maxRows > 0 ? stoppableResults(text) : 0;
-    const res = await this.streamBatch(text, {
+    const run = this.streamBatch(text, {
       set: (meta) => {
         const cols = columnsOf(meta);
         const conv = cols.map((c) => cellFor(c.typeName));
@@ -1241,6 +1254,9 @@ class MssqlSession extends BaseSession {
         cur?.add(row);
         if (last && sets.length === last && cur && cur.count > maxRows) return 'stop';
       },
+    });
+    const res = await run.catch((e: unknown) => {
+      throw batchError(e, sets);
     });
     const out: ExecResult = { sets: sets.map((s, i) => s.result(res.stopped && i === sets.length - 1 ? maxRows + 1 : undefined)) };
     // rowsAffected zählt auch gelesene Zeilen mit; nur ohne Ergebnismenge aussagekräftig

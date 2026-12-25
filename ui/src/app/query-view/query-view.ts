@@ -379,7 +379,8 @@ export class QueryView {
       }
       this.markErrors(r.statements.filter((s) => s.error && input[s.statementIndex]).map((s) => ({ offset: input[s.statementIndex].offset, st: s })));
       // DDL im Skript: Autovervollständigung auffrischen
-      if (r.statements.some((s) => /^\s*(create|alter|drop)\b/i.test(s.sql))) void this.loadCompletion();
+      // (SQL Server: auch mitten in einem Batch)
+      if (r.statements.some((s) => /(^|[;\n])\s*(create|alter|drop)\b/i.test(s.sql))) void this.loadCompletion();
     } catch (e) {
       const msg = message(e);
       this.run.set({ results: [], statements: [], messages: [msg], cancelled: false, durationMs: Date.now() - t0 });

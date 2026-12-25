@@ -683,11 +683,14 @@ export abstract class BaseSession implements Session {
         } catch (e) {
           const error = this.cancelRequested ? 'Abgebrochen.' : errorText(e);
           const ranges = this.cancelRequested ? [] : locateError(this.dialect, st.sql, e, error);
+          // SQL Server: was ein Batch vor bzw. trotz des Fehlers geliefert hat, bleibt sichtbar
+          const partial = (e as { partialSets?: ExecResult['sets'] } | undefined)?.partialSets ?? [];
+          for (const set of partial) results.push({ statementIndex: idx, ...set });
           outcomes.push({
             statementIndex: idx,
             sql: st.sql,
             durationMs: Math.round(performance.now() - s0),
-            resultSets: 0,
+            resultSets: partial.length,
             error,
             ...(ranges.length ? { errorRanges: ranges } : {}),
           });

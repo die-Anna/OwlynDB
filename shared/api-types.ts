@@ -718,6 +718,8 @@ export interface ResultColumn {
   name: string;
   typeName: string;
   numeric: boolean;
+  /** Bytes statt Text: die Zellen sind '0x…' (fehlt = nein) */
+  binary?: boolean;
 }
 
 export interface TableDataResult {

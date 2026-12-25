@@ -153,6 +153,38 @@ async function testDialect(dialect: Dialect) {
     }
   });
 
+  // Review 25.12.2026, #253
+  await step('SQL: Abfrageergebnis mit Binärspalten einspielen ergibt dieselben Bytes', async () => {
+    const t = (n: string) => (dialect === 'mysql' ? n : `${schema}.${n}`);
+    const types =
+      dialect === 'mysql'
+        ? ['a BINARY(4)', 'b VARBINARY(20)', 'c BLOB', 'd BIT(4)']
+        : dialect === 'postgres'
+          ? ['a bytea', 'b bytea', 'c bytea', 'd bytea']
+          : ['a binary(4)', 'b varbinary(20)', 'c image', 'd varbinary(max)'];
+    const bytes = (hex: string) => (dialect === 'postgres' ? `decode('${hex}', 'hex')` : `0x${hex}`);
+    const { sessionId } = await manager.openSession(conn.id, 'shop');
+    const exec = async (...sql: string[]) => {
+      const run = await manager.runQuery(sessionId, sql.map((s) => ({ sql: s, offset: 0 })), 10);
+      const err = run.statements.find((s) => s.error);
+      assert.ok(!err, err?.error);
+      return run;
+    };
+    try {
+      for (const name of ['bin_quelle', 'bin_ziel']) await exec(`DROP TABLE IF EXISTS ${t(name)}`, `CREATE TABLE ${t(name)} (${types.join(', ')})`);
+      await exec(`INSERT INTO ${t('bin_quelle')} VALUES (${['1F2E3D4C', '00FF', '307831', '05'].map(bytes).join(', ')})`);
+      const set = (await exec(`SELECT a, b, c, d FROM ${t('bin_quelle')}`)).results[0];
+      assert.deepEqual(set.columns.map((x) => x.binary), [true, true, true, true]);
+      const r = (await manager.exportRows(set.columns, set.rows, opts('sql', { sqlTable: t('bin_ziel') })))!;
+      await exec(...splitSql(readFileSync(r.file, 'utf8'), dialect).map((s) => s.sql));
+      assert.deepEqual((await exec(`SELECT a, b, c, d FROM ${t('bin_ziel')}`)).results[0].rows, set.rows);
+      assert.equal(set.rows[0][1], '0x00FF');
+      await exec(`DROP TABLE ${t('bin_quelle')}`, `DROP TABLE ${t('bin_ziel')}`);
+    } finally {
+      await manager.closeSession(sessionId);
+    }
+  });
+
   await step('Fehler mitten im Export: keine halbe Datei, eine vorhandene bleibt (F129/F148)', async () => {
     const file = path.join(dir, `${dialect}-kaputt.csv`);
     nextFile = file;

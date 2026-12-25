@@ -190,10 +190,15 @@ function baseOptions(cfg: DriverConfig): mysql.ConnectionOptions {
   };
 }
 
+/** Typen, deren Werte mit Zeichensatz 63 Bytes sind (VARCHAR, BIT, BLOBs, CHAR, GEOMETRY) – Zahlen und Datumswerte tragen ihn auch */
+const BYTE_CODES = new Set([15, 16, 249, 250, 251, 252, 253, 254, 255]);
+const BINARY_CHARSET = 63;
+
 function columnsOf(fields: mysql.FieldPacket[]): ResultColumn[] {
   return fields.map((f) => {
     const code = (f as unknown as { columnType?: number; type?: number }).columnType ?? f.type ?? -1;
-    return { name: f.name, typeName: TYPE_NAMES[code] ?? '', numeric: NUMERIC_CODES.has(code) };
+    const binary = BYTE_CODES.has(code) && (f as unknown as { characterSet?: number }).characterSet === BINARY_CHARSET;
+    return { name: f.name, typeName: TYPE_NAMES[code] ?? '', numeric: NUMERIC_CODES.has(code), ...(binary ? { binary } : {}) };
   });
 }
 

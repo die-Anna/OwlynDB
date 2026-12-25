@@ -111,7 +111,9 @@ function columnsOf(cols: MssqlColumn[]): ResultColumn[] {
         : (t === 'datetime2' || t === 'time' || t === 'datetimeoffset') && c.scale != null
           ? `${t}(${c.scale})`
           : t;
-    return { name: c.name, typeName, numeric: NUMERIC_TYPE.test(t) && t !== 'bit' };
+    // rowversion/timestamp meldet tedious als binary
+    const binary = /^(binary|varbinary|image)$/.test(t);
+    return { name: c.name, typeName, numeric: NUMERIC_TYPE.test(t) && t !== 'bit', ...(binary ? { binary } : {}) };
   });
 }
 

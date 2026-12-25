@@ -135,6 +135,16 @@ export function hexLiteral(dialect: Dialect, v: Cell): string | null {
   return null;
 }
 
+/** in der Anzeige gekürzter Binärwert „0x…… (n Bytes)“ */
+export function isCutBinary(v: Cell): boolean {
+  return typeof v === 'string' && /^0x[0-9A-F]*… \(\d+ Bytes\)$/.test(v);
+}
+
+/** steht in einer Binärspalte ein gekürzter Wert? */
+export function hasCutBinary(columns: { binary?: boolean }[], rows: Cell[][]): boolean {
+  return columns.some((c, i) => c.binary && rows.some((r) => isCutBinary(r[i])));
+}
+
 /** Bedingung "spalte = wert" bzw. "IS NULL" für den Filter aus dem Kontextmenü; binary: Binärspalte, Wert als '0x…' */
 export function condition(dialect: Dialect, column: string, v: Cell, op: '=' | '<>', numeric: boolean, binary = false): string {
   const c = quoteIdent(dialect, column);

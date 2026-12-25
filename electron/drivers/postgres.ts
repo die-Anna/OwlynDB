@@ -85,7 +85,12 @@ const dialect: TableSqlDialect = {
 };
 
 function columnsOf(fields: pg.FieldDef[]): ResultColumn[] {
-  return fields.map((f) => ({ name: f.name, typeName: TYPE_NAMES[f.dataTypeID] ?? String(f.dataTypeID), numeric: NUMERIC_OIDS.has(f.dataTypeID) }));
+  return fields.map((f) => ({
+    name: f.name,
+    typeName: TYPE_NAMES[f.dataTypeID] ?? String(f.dataTypeID),
+    numeric: NUMERIC_OIDS.has(f.dataTypeID),
+    ...(f.dataTypeID === 17 ? { binary: true } : {}),
+  }));
 }
 
 /**

@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, Injectable, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { EXCEL_MAX_ROWS, type Cell, type Dialect, type ExportFormat, type ExportOptions, type ExportResult, type ResultColumn, type StatementInput, type TableDataRequest } from '../../../../shared/api-types';
+import { hasCutBinary } from '../../../../shared/sql-util';
 import { api, message } from '../core/api';
 import { Icon } from '../ui/icon';
 import { Modal } from '../ui/modal';
@@ -119,12 +120,19 @@ export class ExportDialog {
   protected readonly warnings = computed(() => {
     const s = this.svc.source();
     const scope = this.scope();
+    const cut =
+      this.format() === 'sql'
+        ? 'Binärwerte über 1 KB sind in der Anzeige gekürzt – so lässt sich kein SQL-INSERT schreiben.'
+        : 'Binärwerte über 1 KB sind in der Anzeige gekürzt und werden so gespeichert.';
     // Tabellenansicht: „alle Zeilen“ liest neu aus der Datenbank, nur die Seite kommt aus der Anzeige
-    if (s?.kind === 'table') return scope === 'page' && s.page.textCut ? [TEXT_CUT] : [];
+    if (s?.kind === 'table') {
+      if (scope !== 'page') return [];
+      return [...(hasCutBinary(s.page.columns, s.page.rows) ? [cut] : []), ...(s.page.textCut ? [TEXT_CUT] : [])];
+    }
     if (!s || scope === 'rerun') return [];
     const out: string[] = [];
     if (s.truncated && scope === 'all') out.push('Das Ergebnis wurde bei „max. Zeilen“ abgeschnitten – exportiert wird nur, was geladen ist.');
-    if (s.binaryCut) out.push('Binärwerte über 1 KB sind in der Anzeige gekürzt und werden so gespeichert.');
+    if (s.binaryCut) out.push(cut);
     if (s.textCut) out.push(TEXT_CUT);
     if (out.length && !s.rerun && s.rerunBlocker) out.push(s.rerunBlocker);
     return out;

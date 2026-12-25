@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import { createWriteStream, promises as fs, WriteStream } from 'node:fs';
 import { EXCEL_MAX_ROWS, type Cell, type ExportOptions, type ResultColumn } from '../shared/api-types';
-import { literal, quoteIdent } from '../shared/sql-util';
+import { hexLiteral, isCutBinary, literal, quoteIdent } from '../shared/sql-util';
 
 /** Werte beim Export: wie im Grid, aber Binärdaten vollständig */
 export type ExportCell = Cell | Buffer;
@@ -251,6 +251,17 @@ class SqlWriter extends StreamWriter {
     const d = this.opts.dialect ?? 'mysql';
     // MySQL kennt 0x nur mit mindestens einer Ziffer – ein leerer Binärwert ist X''
     if (Buffer.isBuffer(v)) return d === 'postgres' ? `'\\x${v.toString('hex')}'` : d === 'mysql' && !v.length ? "X''" : hex(v);
+    // geladene Zeilen: Binärwerte kommen als Anzeigetext '0x…' – als Zeichenkette landete der Text statt der Bytes in der Spalte
+    if (col.binary && typeof v === 'string') {
+      const bytes = hexLiteral(d, v);
+      if (bytes !== null) return bytes;
+      if (isCutBinary(v)) {
+        throw new Error(
+          `Spalte „${col.name}“: Der Binärwert ist in der Anzeige gekürzt und ließe sich so nicht wiederherstellen. ` +
+            'Bitte mit „alle Zeilen“ bzw. „ganzes Ergebnis mit vollständigen Binärwerten“ exportieren.',
+        );
+      }
+    }
     return literal(d, v, col.numeric);
   }
 

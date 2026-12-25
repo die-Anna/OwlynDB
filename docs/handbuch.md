@@ -174,7 +174,10 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
   leer oder *Nebeneinander beenden* gewählt, stehen wieder alle Tabs in einer Leiste.
 - **Export** (Knopf in der Tabellenansicht, Download-Symbol bei Ergebnissen, Rechtsklick → *Exportieren …*): Excel, CSV, JSON, SQL-INSERT.
   In der Tabellenansicht wahlweise alle Zeilen mit aktuellem Filter/Sortierung (wird gestreamt, auch große Tabellen, lässt sich
-  abbrechen) oder nur die Seite; bei Abfragen das geladene Ergebnis oder die markierten Zeilen. Ist das Ergebnis abgeschnitten (oder sind
+  abbrechen) oder nur die Seite; bei Abfragen das geladene Ergebnis oder die markierten Zeilen.
+  Im SQL-Export stehen Binärwerte auch hier als Binärliteral. Werte über 1 KB sind in der Anzeige gekürzt: Der SQL-Export geladener
+  Zeilen bricht dann ab (*alle Zeilen* liest sie vollständig), die anderen Formate speichern sie gekürzt und weisen darauf hin.
+  Ist das Ergebnis abgeschnitten (oder sind
   Binärwerte oder Texte gekürzt), bietet der Dialog *alle Zeilen* an: Die Anweisung läuft dafür im Tab noch einmal und geht als Stream
   in die Datei
   (nur lesende Anweisungen, der Export lässt sich abbrechen und steht im Verlauf).

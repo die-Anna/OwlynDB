@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import ExcelJS from 'exceljs';
 import type { ExportFormat, ExportOptions, ResultColumn } from '../../../shared/api-types';
+import { hasCutBinary } from '../../../shared/sql-util';
 import { valueConverter } from '../../dump';
 import { createWriter, partFile, type ExportCell, type ExportWriter } from '../../export';
 
@@ -42,6 +43,29 @@ for (const format of ['csv', 'json', 'sql', 'xlsx'] as ExportFormat[]) {
     assert.ok(!existsSync(partFile(file)));
   });
 }
+
+// Review 25.12.2026, #253
+test('SQL aus geladenen Zeilen: Binärwerte als Bytes, ein gekürzter Wert bricht ab', async () => {
+  const columns: ResultColumn[] = [{ name: 'hash', typeName: 'varbinary', numeric: false, binary: true }, col('text')];
+  const rows: ExportCell[][] = [['0x1F2E', '0x1F2E'], ['0x', null], [null, "a'b"]];
+  const expected = {
+    mysql: ["(0x1F2E, '0x1F2E')", "(X'', NULL)", "(NULL, 'a''b')"],
+    postgres: ["(decode('1F2E', 'hex'), '0x1F2E')", "(decode('', 'hex'), NULL)", "(NULL, 'a''b')"],
+    mssql: ["(0x1F2E, N'0x1F2E')", '(0x, NULL)', "(NULL, N'a''b')"],
+  };
+  for (const [dialect, values] of Object.entries(expected)) {
+    const file = path.join(dir, `bin-${dialect}.sql`);
+    await write(createWriter(file, opts('sql', { dialect: dialect as keyof typeof expected })), columns, rows);
+    const text = readFileSync(file, 'utf8');
+    assert.ok(text.includes('VALUES\n  ' + values.join(',\n  ') + ';'), text);
+  }
+  const file = path.join(dir, 'bin-cut.sql');
+  const cut = '0x' + 'AB'.repeat(1024) + '… (1500 Bytes)';
+  assert.ok(hasCutBinary(columns, [[cut, null]]));
+  assert.ok(!hasCutBinary(columns, [['0x1F2E', cut]]), 'Text, der nur so aussieht, in einer Textspalte');
+  await assert.rejects(write(createWriter(file, opts('sql', { dialect: 'mysql' })), columns, [[cut, null]]), /„hash“.*gekürzt.*alle Zeilen/);
+  assert.ok(!existsSync(file) && !existsSync(partFile(file)), 'keine Datei');
+});
 
 test('F129/F148: vorhandene Datei bleibt bei Fehler, wird erst am Ende ersetzt', async () => {
   const file = path.join(dir, 'kunden.csv');

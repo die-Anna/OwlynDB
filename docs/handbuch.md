@@ -178,6 +178,8 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
   Binärwerte oder Texte gekürzt), bietet der Dialog *alle Zeilen* an: Die Anweisung läuft dafür im Tab noch einmal und geht als Stream
   in die Datei
   (nur lesende Anweisungen, der Export lässt sich abbrechen und steht im Verlauf).
+  Gelesen wird nur aus der Datenbank, aus der das Ergebnis stammt; der Dialog nennt sie. Steht der Tab inzwischen auf einer anderen
+  (Auswahl oder `USE`), lehnt OwlynDB den Export ab – dann zurückwechseln oder die Abfrage neu ausführen.
   Gekürzt wird nur in der Anzeige: Export aller Zeilen, Dump, Kopie, Teilmenge und das Abgleich-Skript enthalten Texte und Binärwerte
   immer vollständig.
   Excel bekommt echte Zahlen und Datumswerte (ab 1900;

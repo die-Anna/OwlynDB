@@ -224,6 +224,20 @@ async function mysqlTests(t: 'mysql' | 'mariadb') {
     assert.equal(Number((await run(sid, 'SELECT COUNT(*) FROM w')).results[0].rows[0][0]), 3);
   });
 
+  // Review 25.12.2026, #113
+  await step('Export: Ergebnis aus einer Datenbank, Tab steht auf einer anderen – abgelehnt', async () => {
+    await run(sid, ['CREATE DATABASE IF NOT EXISTS stream_test_b', 'CREATE TABLE IF NOT EXISTS stream_test_b.d (x INT)']);
+    const sql = 'SELECT x FROM d';
+    // USE hinter der Abfrage: das Ergebnis stammt trotzdem aus stream_test
+    const r = await run(sid, [sql, 'USE stream_test_b', sql]);
+    assert.deepEqual(r.statements.map((s) => s.database), ['stream_test', 'stream_test_b', 'stream_test_b']);
+    const first = { sql, offset: 0, database: r.statements[0].database };
+    await assert.rejects(manager.exportQuery(sid, first, 0, csv(t + '-db', 'mysql')), /stammt aus „stream_test“.*steht jetzt auf „stream_test_b“/);
+    await manager.setSessionDatabase(sid, 'stream_test');
+    assert.equal((await manager.exportQuery(sid, first, 0, csv(t + '-db', 'mysql')))!.rows, 10);
+    await run(sid, 'DROP DATABASE stream_test_b');
+  });
+
   await step('Verbindungsabbruch während der Abfrage: kein Hängen, danach neu verbunden', async () => {
     const pending = manager.runQuery(sid, [{ sql: 'SELECT SLEEP(20) AS s', offset: 0 }], 1000);
     await sleep(500);
@@ -439,6 +453,25 @@ async function mssqlTests() {
     } finally {
       await run(sid, 'DROP TABLE tempdb.dbo.stream_lang');
     }
+  });
+
+  // Review 25.12.2026, #113
+  await step('Export: Ergebnis aus einer Datenbank, Tab steht auf einer anderen – abgelehnt', async () => {
+    for (const db of ['stream_test_a', 'stream_test_b']) {
+      await run(sid, `IF DB_ID('${db}') IS NULL CREATE DATABASE ${db}`);
+      await run(sid, `DROP TABLE IF EXISTS ${db}.dbo.d`);
+    }
+    await run(sid, "SELECT 'A' AS x INTO stream_test_a.dbo.d");
+    await run(sid, "SELECT 'B' AS x INTO stream_test_b.dbo.d");
+    const sql = 'SELECT x FROM dbo.d';
+    const r = await run(sid, ['USE stream_test_a', sql, 'USE stream_test_b\n' + sql]);
+    assert.deepEqual(r.statements.map((s) => s.database), ['stream_test_a', 'stream_test_a', 'stream_test_b']);
+    const first = { sql, offset: 0, database: r.statements[1].database };
+    await assert.rejects(manager.exportQuery(sid, first, 0, csv('mssql-db', 'mssql')), /stammt aus „stream_test_a“.*steht jetzt auf „stream_test_b“/);
+    await manager.setSessionDatabase(sid, 'stream_test_a');
+    const e = (await manager.exportQuery(sid, first, 0, csv('mssql-db', 'mssql')))!;
+    assert.deepEqual(csvLines(e.file), ['x', 'A']);
+    await run(sid, ['USE master', 'DROP DATABASE stream_test_a', 'DROP DATABASE stream_test_b']);
   });
 
   await step('Abbrechen während einer Abfrage, danach geht es weiter', async () => {

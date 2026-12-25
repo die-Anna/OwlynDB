@@ -30,7 +30,7 @@ export type ExportSource =
       /** Texte in der Anzeige gekürzt */
       textCut?: boolean;
       /** vollständig: die Anweisung läuft im Tab noch einmal (nur lesende) */
-      rerun?: { sessionId: string; statement: StatementInput; resultIndex: number };
+      rerun?: { sessionId: string; statement: StatementInput & { database?: string }; resultIndex: number };
       /** warum das nicht geht */
       rerunBlocker?: string;
       baseName: string;
@@ -107,7 +107,8 @@ export class ExportDialog {
     if (s.rerun && (s.truncated || s.binaryCut || s.textCut)) {
       const whole = !s.textCut ? 'Binärwerten' : s.binaryCut ? 'Werten' : 'Texten';
       const label = !s.truncated ? `ganzes Ergebnis mit vollständigen ${whole}` : s.totalRows !== undefined ? `alle ${fmt.format(s.totalRows)} Zeilen` : 'alle Zeilen';
-      list.push({ id: 'rerun', label, hint: 'führt die Abfrage im Tab noch einmal aus' });
+      const db = s.rerun.statement.database;
+      list.push({ id: 'rerun', label, hint: 'führt die Abfrage im Tab noch einmal aus' + (db ? ` (Datenbank „${db}“)` : '') });
     }
     list.push({ id: 'all', label: s.truncated ? `geladene Zeilen (${fmt.format(s.rows.length)})` : `ganzes Ergebnis (${fmt.format(s.rows.length)} Zeilen)`, hint: '' });
     if (s.selected.length > 1) list.push({ id: 'selected', label: `markierte Zeilen (${fmt.format(s.selected.length)})`, hint: '' });

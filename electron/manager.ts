@@ -208,6 +208,11 @@ export class Manager implements DbvApi {
     if (why) throw new Error(why);
     const s = entry.session;
     if (!(await s.check())) throw new Error('Die Verbindung dieses Tabs war unterbrochen – bitte die Abfrage neu ausführen und dann exportieren.');
+    // in einer anderen Datenbank lieferte dieselbe Anweisung still andere Zeilen
+    if (statement.database && statement.database !== s.database) {
+      const now = s.database ? `auf „${s.database}“` : 'ohne Datenbank';
+      throw new Error(`Das Ergebnis stammt aus „${statement.database}“, der Tab steht jetzt ${now}. Bitte zurückwechseln oder die Abfrage neu ausführen.`);
+    }
     let t0 = 0;
     let error: string | undefined;
     try {

@@ -765,6 +765,8 @@ export interface StatementOutcome {
   error?: string;
   /** Stellen des Fehlers in sql (Anfang, Ende exklusiv) für die Markierung im Editor; fehlt = ganze Anweisung */
   errorRanges?: [number, number][];
+  /** Datenbank, in der die Anweisung lief (fehlt = ohne Datenbankbegriff bzw. keine gewählt) */
+  database?: string;
 }
 
 export interface QueryRun {
@@ -943,8 +945,9 @@ export interface DbvApi {
   /**
    * Abfrage-Ergebnis vollständig speichern: die (nur lesende) Anweisung läuft im Tab noch einmal, ihr Ergebnis Nr.
    * resultIndex (0 = erstes dieser Anweisung) geht als Stream in die Datei – über „max. Zeilen“ hinaus, Binärwerte ganz.
+   * database: die Datenbank des ersten Laufs; steht die Sitzung inzwischen in einer anderen, wird abgelehnt.
    */
-  exportQuery(sessionId: string, statement: StatementInput, resultIndex: number, opts: ExportOptions): Promise<ExportResult | null>;
+  exportQuery(sessionId: string, statement: StatementInput & { database?: string }, resultIndex: number, opts: ExportOptions): Promise<ExportResult | null>;
   showInFolder(file: string): Promise<void>;
   /** ER-Diagramm als SVG-Datei speichern (Dialog); null = abgebrochen */
   saveSvg(baseName: string, svg: string): Promise<string | null>;

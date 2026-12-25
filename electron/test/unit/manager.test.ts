@@ -4,8 +4,9 @@ import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import type { ExportOptions } from '../../../shared/api-types';
 import type { ConnectionStore } from '../../connection-store';
-import type { MetaDriver } from '../../drivers/common';
+import { BaseSession, type MetaDriver, type RowSink } from '../../drivers/common';
 import { Manager } from '../../manager';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'dbv-manager-unit-'));
@@ -217,6 +218,66 @@ test('Neuaufbau einer Sitzung: nur einer gleichzeitig, und keiner für einen inz
   await assert.rejects(p, /nicht mehr offen/);
   assert.equal(n.sessions, 3);
   assert.ok(n.closedIds.has(3), 'auch die gerade neu geöffnete Sitzung ist zu');
+});
+
+// Review 25.12.2026, #113
+test('„alle Zeilen“: steht der Tab inzwischen in einer anderen Datenbank als das Ergebnis, wird abgelehnt', async () => {
+  const store = { dir, get: async () => ({ id: 'a', name: 'a', dialect: 'mysql' }) };
+  const host = { pickFile: async () => null, saveFile: async () => path.join(dir, 'alle.csv'), showInFolder: () => undefined };
+  const m = new Manager(store as unknown as ConnectionStore, host, 0);
+  let runs = 0;
+  const session = {
+    database: 'shop_test',
+    check: async () => true,
+    streamResult: async (_s: unknown, _n: number, sink: RowSink) => {
+      runs++;
+      await sink.begin([{ name: 'id', typeName: 'int', numeric: true }]);
+    },
+  };
+  (m as unknown as { sessions: Map<string, unknown> }).sessions.set('s', { connectionId: 'a', session });
+  const opts: ExportOptions = { format: 'csv', baseName: 'alle', dialect: 'mysql' };
+  const sql = 'SELECT * FROM kunden';
+  await assert.rejects(m.exportQuery('s', { sql, offset: 0, database: 'shop' }, 0, opts), /stammt aus „shop“.*steht jetzt auf „shop_test“/);
+  assert.equal(runs, 0, 'nichts ausgeführt');
+  await m.exportQuery('s', { sql, offset: 0, database: 'shop_test' }, 0, opts);
+  await m.exportQuery('s', { sql, offset: 0 }, 0, opts);
+  assert.equal(runs, 2, 'gleiche Datenbank bzw. ohne Datenbankbegriff: wie bisher');
+});
+
+// Review 25.12.2026, #113
+test('jede Anweisung merkt sich die Datenbank, in der sie lief – auch mit USE mitten im Skript', async () => {
+  class FakeSession extends BaseSession {
+    database: string | undefined = 'shop';
+    readonly inTransaction = false;
+    protected readonly dialect = 'mssql' as const;
+    private next = 'shop';
+    async setDatabase() {}
+    protected async closeConnection() {}
+    protected destroyConnection() {}
+    protected async execOne(sql: string) {
+      this.next = /USE (\w+)/.exec(sql)?.[1] ?? this.next;
+      return { sets: [] };
+    }
+    protected async streamOne() {
+      return true;
+    }
+    protected async cancelCurrent() {}
+    protected async explainOne() {
+      return [];
+    }
+    protected async refreshDatabase() {
+      this.database = this.next;
+    }
+    protected async pingOnce() {}
+    protected isConnectionLoss() {
+      return false;
+    }
+    protected async beginReadOnly() {}
+    protected async endReadOnly() {}
+  }
+  const sql = ['SELECT 1', '-- wechseln\nUSE shop_test', 'SELECT 2', 'USE archiv\nSELECT 3', 'SELECT 4\nUSE shop', 'SELECT 5'];
+  const r = await new FakeSession().run(sql.map((s) => ({ sql: s, offset: 0 })), 10);
+  assert.deepEqual(r.statements.map((s) => s.database), ['shop', 'shop_test', 'shop_test', 'archiv', 'archiv', 'shop']);
 });
 
 test('Lebenszeichen: eine hängende Sitzung hält die anderen nicht auf (F147)', async () => {

@@ -25,6 +25,7 @@ import type {
 import { errorRanges, type ErrorRange } from '../../shared/error-location';
 import { readOnlyViolation } from '../../shared/sql-guard';
 import { cutText, isCutText, TEXT_LIMIT } from '../../shared/cut-text';
+import { withoutLeadingComments } from '../../shared/sql-splitter';
 import { checkWhere } from '../../shared/sql-util';
 import type { ExportCell } from '../export';
 
@@ -662,15 +663,22 @@ export abstract class BaseSession implements Session {
         const st = statements[idx];
         this.lastSql = st.sql;
         const s0 = performance.now();
+        const before = this.database;
         try {
           const r = await exec(st.sql, idx);
           for (const set of r.sets) results.push({ statementIndex: idx, ...set });
+          const durationMs = Math.round(performance.now() - s0);
+          // USE mitten im Skript: den Stand gleich nachführen, die nächste Anweisung läuft schon dort
+          if (/\bUSE\b/i.test(st.sql)) await this.refreshDatabase([st]).catch(() => undefined);
+          // beginnt die Anweisung selbst mit USE (SQL Server: „USE x SELECT …“ in einem Batch), zählt die neue Datenbank
+          const database = /^USE\b/i.test(withoutLeadingComments(st.sql, this.dialect)) ? this.database : before;
           outcomes.push({
             statementIndex: idx,
             sql: st.sql,
-            durationMs: Math.round(performance.now() - s0),
+            durationMs,
             resultSets: r.sets.length,
             rowsAffected: r.rowsAffected,
+            ...(database ? { database } : {}),
           });
         } catch (e) {
           const error = this.cancelRequested ? 'Abgebrochen.' : errorText(e);

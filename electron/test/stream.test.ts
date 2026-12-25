@@ -7,6 +7,7 @@ import path from 'node:path';
 import mysql from 'mysql2/promise';
 import type { Dialect, ExportOptions, QueryRun } from '../../shared/api-types';
 import { ConnectionStore } from '../connection-store';
+import { createDriver } from '../drivers';
 import { TEXT_LIMIT } from '../drivers/common';
 import { Manager } from '../manager';
 import { assertTestContainers } from './guard';
@@ -112,6 +113,31 @@ async function mysqlTests(t: 'mysql' | 'mariadb') {
     'INSERT INTO nums SELECT a.x * 100 + b.x * 10 + c.x + 1 FROM d a, d b, d c',
     'CREATE PROCEDURE many() SELECT a.n FROM nums a, nums b LIMIT 30000',
   ]);
+
+  // Review 25.12.2026, #83
+  await step('Strom: ein Fehler des Abnehmers kommt unverändert an, nur ein Abbruch heißt „Abgebrochen.“', async () => {
+    await run(sid, 'CREATE TABLE stream_test.viele (id int PRIMARY KEY) SELECT (a.n - 1) * 10 + b.x AS id FROM stream_test.nums a, stream_test.d b');
+    const c = TARGETS[t];
+    const driver = createDriver(c.dialect, { host: '127.0.0.1', port: c.port, user: c.user, password: c.password });
+    const read = (rows: (batchNo: number) => void, signal?: AbortSignal) => {
+      let no = 0;
+      const object = { connectionId: id, database: 'stream_test', schema: '', name: 'viele', kind: 'table' as const };
+      return driver.streamTable({ object, limit: 0, offset: 0, sort: [] }, { begin: async () => undefined, rows: async () => rows(++no) }, signal);
+    };
+    try {
+      // 10 000 Zeilen in 5 Stapeln: früh, mittendrin, mit dem letzten
+      for (const at of [1, 3, 5]) {
+        await assert.rejects(read((no) => {
+          if (no === at) throw new Error('Datei voll');
+        }), { message: 'Datei voll' }, `Stapel ${at}`);
+      }
+      const abort = new AbortController();
+      await assert.rejects(read(() => abort.abort(), abort.signal), { message: 'Abgebrochen.' });
+    } finally {
+      await driver.close();
+      await run(sid, 'DROP TABLE stream_test.viele');
+    }
+  });
 
   await step('riesiges Ergebnis (10⁹ Zeilen): der Server hört nach max. Zeilen auf', async () => {
     const r = await run(sid, 'SELECT a.n AS a, b.n AS b, c.n AS c FROM nums a, nums b, nums c');

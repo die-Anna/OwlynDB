@@ -353,6 +353,31 @@ async function single(name: Target) {
     }
   });
 
+  // Review 25.12.2026, #83
+  await step('früher Unterschied in 10 000 Zeilen: Anzeige und Skript-Datei werden fertig, obwohl die Abfrage früher endet', async () => {
+    const ids = Array.from({ length: 10_001 }, (_, i) => i);
+    const fill = (rows: number[], value: (i: number) => string) => [
+      'CREATE TABLE frueh (id int PRIMARY KEY, txt varchar(20))',
+      ...Array.from({ length: Math.ceil(rows.length / 1000) }, (_, n) =>
+        `INSERT INTO frueh VALUES ${rows.slice(n * 1000, (n + 1) * 1000).map((i) => `(${i}, '${value(i)}')`).join(', ')}`),
+    ];
+    await run(id, 'dc_src', fill(ids.slice(1), () => 'zeile'));
+    // im Ziel: id 1 geändert, id 0 zusätzlich – beides steht vorn, jeder Zweitdurchgang hat es im ersten Stapel
+    await run(id, 'dc_dst', fill(ids, (i) => (i === 1 ? 'anders' : 'zeile')));
+    try {
+      const req = { source: side('dc_src', 'frueh'), target: side('dc_dst', 'frueh') };
+      assert.equal(summary(await compare(req)), '+0 -1 ≠1 =9999');
+      saveAs = path.join(dir, `${name}-frueh.sql`);
+      await job((await m.startDataCompareScript({ table: req, includeDeletes: true }))!);
+      await importFile(id, 'dc_dst', saveAs, d);
+      assert.equal(summary(await compare(req)), '+0 -0 ≠0 =10000');
+    } finally {
+      saveAs = '';
+      await run(id, 'dc_src', ['DROP TABLE frueh']);
+      await run(id, 'dc_dst', ['DROP TABLE frueh']);
+    }
+  });
+
   await step('ganzes Schema: je Tabelle gezählt, Tabelle ohne Schlüssel mit Hinweis, Tabellen nur auf einer Seite', async () => {
     const r = await compareAll({ source: { connectionId: id, database: 'dc_src', schema: SCHEMA[d] }, target: { connectionId: id, database: 'dc_dst', schema: SCHEMA[d] } });
     const by = new Map(r.tables.map((x) => [x.source.toLowerCase(), x]));

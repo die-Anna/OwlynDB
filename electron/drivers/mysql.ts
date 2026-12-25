@@ -562,6 +562,7 @@ export class MysqlDriver implements MetaDriver {
       return kill;
     };
     let identity = '';
+    const out = new SinkQueue(sink);
     this.streams.add(stop);
     signal?.addEventListener('abort', stop, { once: true });
     try {
@@ -575,7 +576,6 @@ export class MysqlDriver implements MetaDriver {
       if (req.utc) await conn.query("SET SESSION time_zone = '+00:00'");
       await conn.query('START TRANSACTION READ ONLY');
       if (signal?.aborted) throw new Error(ABORTED);
-      const out = new SinkQueue(sink);
       await eventQuery(core, sql, params, {
         fields: (f) => {
           if (f) out.begin(columnsOf(f));
@@ -604,7 +604,10 @@ export class MysqlDriver implements MetaDriver {
     } catch (e) {
       // Abfrage läuft evtl. noch: Verbindung verwerfen statt zurückgeben
       conn.destroy();
-      throw signal?.aborted || dropped ? new Error(ABORTED) : e;
+      // Fehler des Abnehmers zuerst: stop() hat die Abfrage seinetwegen beendet, das ist kein Abbruch von außen
+      // (der Datenvergleich hört so auf, sobald er alles Gesuchte hat)
+      if (signal?.aborted) throw new Error(ABORTED);
+      throw out.failure ?? (dropped ? new Error(ABORTED) : e);
     } finally {
       signal?.removeEventListener('abort', stop);
       this.streams.delete(stop);

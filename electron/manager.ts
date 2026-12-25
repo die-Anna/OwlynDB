@@ -46,6 +46,7 @@ import type { ConnectionStore } from './connection-store';
 import { createDriver, DriverConfig, MetaDriver, Session } from './drivers';
 import { ABORTED, errorText, escapeLike, withTimeout, type CancelCheck, type RowSink } from './drivers/common';
 import { SshForward } from './drivers/ssh';
+import { certError } from './drivers/tls-errors';
 import { compareSchemas } from './compare';
 import { compareData, compareSchemaData, tablePairs, writeDataScript, type DataCompareProgress, type ScriptTable } from './data-compare';
 import {
@@ -337,7 +338,8 @@ export class Manager implements DbvApi {
     try {
       return await d.serverInfo();
     } catch (e) {
-      throw fwd?.takeError() ?? e;
+      // mit SSH gilt die Prüfung hier der Datenbank; Fehler am TLS-Tunnel meldet SshForward selbst
+      throw certError(fwd?.takeError() ?? e, input.dialect, !!input.options?.tunnel && !input.options.ssh);
     } finally {
       await d.close().catch(() => undefined);
       await fwd?.close();
@@ -379,7 +381,10 @@ export class Manager implements DbvApi {
     } catch (e) {
       await this.closeDriver(connectionId);
       // über SSH: der eigentliche Grund (z. B. Ziel nicht erreichbar) steckt im Tunnel
-      throw this.forwards.get(connectionId)?.at(-1)?.fwd.takeError() ?? e;
+      const cause = this.forwards.get(connectionId)?.at(-1)?.fwd.takeError() ?? e;
+      // inzwischen gelöscht: dann der Fehler, wie er ist (das Nachschlagen darf ihn nicht verdecken)
+      const c = await this.store.get(connectionId).catch(() => undefined);
+      throw c ? certError(cause, c.dialect, !!c.options?.tunnel && !c.options.ssh) : cause;
     }
   };
 

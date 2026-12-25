@@ -163,7 +163,10 @@ export class EsClient {
       return new Error(`Serverzertifikat nicht vertrauenswürdig (${code}) – CA-Datei angeben oder die Prüfung des Serverzertifikats ausschalten.`);
     }
     if (code === 'ERR_TLS_CERT_ALTNAME_INVALID') return new Error(`Das Serverzertifikat passt nicht zum Namen „${this.cfg.servername || this.targetHost}“ – SNI-Name angeben oder die Prüfung des Hostnamens ausschalten.`);
-    if (code === 'CERT_HAS_EXPIRED') return new Error('Das Serverzertifikat ist abgelaufen.');
+    if (code === 'CERT_HAS_EXPIRED') {
+      const then = 'Zertifikat erneuern lassen oder die Prüfung des Serverzertifikats ausschalten';
+      return new Error(`Das Serverzertifikat ist abgelaufen – ${then}.`);
+    }
     if (code === 'EPROTO' || code === 'ERR_SSL_WRONG_VERSION_NUMBER' || /wrong version number|packet length too long/i.test(e.message)) {
       return new Error(`${where} spricht kein TLS – „HTTPS“ ausschalten?`);
     }

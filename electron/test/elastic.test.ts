@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { ConnectionInput, ConnectionOptions, TableDataRequest } from '../../shared/api-types';
 import { esReadOnlyViolation, isConsoleRequest, kibanaToJson, parseRequest, splitEs } from '../../shared/es-console';
+import { withVerifyDefaults } from '../../shared/tls-settings';
 import { ConnectionStore } from '../connection-store';
 import { TEXT_LIMIT, type DriverConfig } from '../drivers/common';
 import { consoleResultSets, ElasticDriver, EsClient, flattenMapping, parseJson, sourceValue } from '../drivers/elasticsearch';
@@ -845,6 +846,33 @@ async function security(t: Target, plain?: Target) {
     await rejects(info(cfgOf(t, { tls: { verifyServer: true, verifyHostname: true } })), /Serverzertifikat nicht vertrauenswürdig/);
     assert.match((await info(cfgOf(t, { tls: { verifyServer: false, verifyHostname: false } }))).version, /^Elasticsearch 9\./);
     await rejects(info(cfgOf(t, { servername: 'falsch.example' })), /passt nicht zum Namen „falsch\.example“/);
+  });
+  // Rundgang 25.12.2026, R2
+  await step('Vorgaben einer neuen Verbindung: ohne CA abgelehnt mit Ausweg, mit CA verbunden; TLS-Tunnel ebenso', async () => {
+    const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'dbv-es-tls-')), 'c.json');
+    const store = new ConnectionStore(file, { encrypt: (s) => 'x' + s, decrypt: (s) => s.slice(1) });
+    const m = new Manager(store, { pickFile: async () => null, saveFile: async () => null, showInFolder: () => undefined }, 0);
+    const login = { user: t.user ?? '', password: t.password ?? '' };
+    const base: ConnectionInput = { name: 'es-tls', dialect: 'elasticsearch', host: '127.0.0.1', port: t.port, ...login };
+    const input = (options: ConnectionOptions, p: Partial<ConnectionInput> = {}): ConnectionInput => ({ ...base, options, ...p });
+    try {
+      const options = withVerifyDefaults('elasticsearch', { ssl: true });
+      const no = /Serverzertifikat nicht vertrauenswürdig .*CA-Datei angeben oder die Prüfung des Serverzertifikats ausschalten/;
+      await rejects(m.testConnection(input(options)), no);
+      await rejects(m.connect((await store.save(input(options))).id), no);
+      assert.match((await m.testConnection(input({ ...options, caFile: cert('ca.crt') }))).version, /^Elasticsearch 9\./);
+      assert.match((await m.testConnection(input({ ...options, verifyServer: false }))).version, /^Elasticsearch 9\./);
+      // der Tunnel scheitert vor dem Datenbank-Protokoll: hier reicht irgendein TLS-Server
+      for (const dialect of ['mysql', 'postgres', 'mssql'] as const) {
+        const tunnel = input(withVerifyDefaults(dialect, { tunnel: true }), { dialect });
+        await rejects(m.testConnection(tunnel), no);
+        await rejects(m.connect((await store.save(tunnel)).id), no);
+        const wrongName = { ...tunnel, options: { ...tunnel.options, caFile: cert('ca.crt'), servername: 'falsch.example' } };
+        await rejects(m.testConnection(wrongName), /passt nicht zum Servernamen – SNI-Name angeben/);
+      }
+    } finally {
+      await m.shutdown();
+    }
   });
   await step(`HTTP gegen HTTPS${plain ? ' und umgekehrt' : ''}: verständliche Meldung`, async () => {
     await rejects(info(cfgOf(t, { ssl: false, tls: undefined })), /erwartet der Server HTTPS/);

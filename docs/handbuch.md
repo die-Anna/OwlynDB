@@ -281,7 +281,10 @@ Im Verbindungsdialog: CA als **PEM**; das Client-Zertifikat als PEM (Zertifikat 
 Läuft eine Verbindung verschlüsselt, ohne dass das Serverzertifikat geprüft wird (*Serverzertifikat* nicht angehakt, bei SQL Server
 *Serverzertifikat vertrauen*), weist der Verbindungsdialog darauf hin: Wer sich dazwischenschaltet, kann dann Passwort und Daten
 mitlesen. Bei MySQL/MariaDB und PostgreSQL ohne TLS-Tunnel ist die Prüfung in neuen Verbindungen aus, bei SQL Server
-*Serverzertifikat vertrauen* an.
+*Serverzertifikat vertrauen* an. In neuen Verbindungen sind *Serverzertifikat* und *Hostname* angehakt, sobald bei Elasticsearch
+*HTTPS* oder der *TLS-Tunnel* eingeschaltet wird, solange du die Häkchen nicht selbst änderst; gespeicherte Verbindungen bleiben,
+wie sie sind. Scheitert die Prüfung (selbst signiert, unbekannte CA, falscher Name, abgelaufen), sagt die Meldung, was zu tun ist:
+CA-Datei angeben oder die Prüfung bewusst ausschalten.
 
 Proxys schließen Verbindungen, über die eine Weile nichts läuft (HAProxy: `timeout client`/`timeout server`).
 Deshalb schicken offene Abfrage-Tabs alle 20 s ein Lebenszeichen (`SELECT 1`). War eine Sitzung trotzdem weg, wird sie beim

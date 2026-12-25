@@ -67,6 +67,8 @@ export interface EsField {
   subfields: { name: string; type: string }[];
   /** index: false im Mapping */
   notIndexed?: boolean;
+  /** Felder innerhalb eines nested-Feldes (volle Pfade) – für die Suche */
+  nested?: EsField[];
 }
 
 // ---------- HTTP ----------
@@ -272,6 +274,7 @@ export function flattenMapping(props: MappingProps | undefined, prefix = '', out
       format: def.format,
       subfields: Object.entries(def.fields ?? {}).map(([k, v]) => ({ name: k, type: v.type ?? '?' })),
       notIndexed: def.index === false || undefined,
+      ...(type === 'nested' && def.properties ? { nested: flattenMapping(def.properties, path) } : {}),
     });
   }
   return out;
@@ -283,8 +286,12 @@ function mergeFields(lists: EsField[][]): EsField[] {
   for (const list of lists) {
     for (const f of list) {
       const have = map.get(f.path);
-      if (!have) map.set(f.path, { ...f, subfields: [...f.subfields] });
-      else if (!have.type.split(' | ').includes(f.type)) have.type += ' | ' + f.type;
+      if (!have) {
+        map.set(f.path, { ...f, subfields: [...f.subfields] });
+        continue;
+      }
+      if (!have.type.split(' | ').includes(f.type)) have.type += ' | ' + f.type;
+      if (f.nested) have.nested = mergeFields([have.nested ?? [], f.nested]);
     }
   }
   return [...map.values()];
@@ -498,25 +505,159 @@ function multiValueNote(field: string): string {
   );
 }
 
-/** höchstens so viele keyword-Felder bekommen je Wort eine eigene wildcard-Abfrage ohne Groß/klein */
+/**
+ * höchstens so viele keyword-Felder bekommen je Wort eine eigene wildcard-Abfrage ohne Groß/klein; dieselbe Grenze gilt je Art
+ * für Zahlen-, Datums-, Boolean- und IP-Felder und für nested-Pfade
+ */
 const SEARCH_KEYWORD_FIELDS = 50;
 
+/** Ganzzahl-Typen mit Wertebereich – ein Wert außerhalb wird gar nicht erst geschickt (ein Server kann ihn ablehnen) */
+const INTEGER_RANGE: Record<string, [bigint, bigint]> = {
+  byte: [-128n, 127n],
+  short: [-32768n, 32767n],
+  integer: [-2147483648n, 2147483647n],
+  long: [-(2n ** 63n), 2n ** 63n - 1n],
+  unsigned_long: [0n, 2n ** 64n - 1n],
+};
+const FLOAT_MAX: Record<string, number> = {
+  half_float: 65504,
+  float: 3.4028234663852886e38,
+  double: Number.MAX_VALUE,
+  scaled_float: Number.MAX_VALUE,
+};
+const STRING_TYPES = new Set(['text', 'keyword', 'constant_keyword', 'wildcard', 'match_only_text']);
+
+/** Wort als Zahl für term (Komma oder Punkt als Dezimaltrenner), wenn der Feldtyp sie fassen kann */
+function numberFor(type: string, word: string): string | undefined {
+  const m = /^\+?(-?\d+)(?:[.,](\d+))?$/.exec(word);
+  if (!m) return undefined;
+  const range = INTEGER_RANGE[type];
+  if (range) {
+    if (m[2] && !/^0+$/.test(m[2])) return undefined;
+    const n = BigInt(m[1]);
+    return n >= range[0] && n <= range[1] ? n.toString() : undefined;
+  }
+  const max = FLOAT_MAX[type];
+  const value = m[2] ? `${m[1]}.${m[2]}` : m[1];
+  return max !== undefined && Math.abs(Number(value)) <= max ? value : undefined;
+}
+
 /**
- * Suchbegriff: Sonderzeichen maskiert, Wörter als Teilstück (*wort*) über query_string. Bei keyword-Feldern unterscheidet
- * das Groß und Kleinschreibung (kein Analyzer) – deshalb je Wort zusätzlich wildcard-Abfragen mit case_insensitive auf
- * den keyword-Feldern (auch den keyword-Unterfeldern von Textfeldern), wie LOWER(…) LIKE bei den anderen Treibern
+ * Wort als Datum: Jahr, Monat oder Tag als Bereich über die ganze Spanne, ein Zeitstempel genau. Das mitgeschickte format
+ * gilt statt dem des Feldes, sonst lehnte der Server z. B. „2024“ bei yyyy-MM-dd ab
  */
-export function searchQuery(text: string, keywordFields: string[] = []): object | undefined {
+function dateRange(word: string, nanos: boolean): object | undefined {
+  const m = /^(\d{4})(?:-(\d\d)(?:-(\d\d)(T(\d\d):(\d\d)(?::(\d\d)(?:\.\d{1,9})?)?(?:Z|[+-](\d\d):(\d\d))?)?)?)?$/.exec(word);
+  if (!m) return undefined;
+  const [, y, mo, d, time, h, min, s, oh, om] = m;
+  const year = Number(y);
+  // date_nanos reicht nur von 1970 bis 2262, außerhalb scheitert die ganze Suche
+  if (year < (nanos ? 1970 : 1000) || (nanos && year > 2261)) return undefined;
+  if (mo !== undefined && (Number(mo) < 1 || Number(mo) > 12)) return undefined;
+  if (d !== undefined && (Number(d) < 1 || Number(d) > new Date(Date.UTC(year, Number(mo), 0)).getUTCDate())) return undefined;
+  if (time) {
+    if (Number(h) > 23 || Number(min) > 59 || Number(s ?? 0) > 59 || Number(oh ?? 0) > 14 || Number(om ?? 0) > 59) return undefined;
+    return { gte: word, lte: word, format: 'strict_date_optional_time' };
+  }
+  const [unit, format] = d ? ['d', 'yyyy-MM-dd'] : mo ? ['M', 'yyyy-MM'] : ['y', 'yyyy'];
+  return { gte: `${word}||/${unit}`, lte: `${word}||/${unit}`, format };
+}
+
+type SearchScope = { path: string; keyword: string[]; fields: EsField[] };
+
+/**
+ * Felder nach Ebene ('' = Dokument selbst, sonst nested-Pfad), je Art begrenzt. Ohne Mapping-Recht (_field_caps) stehen die
+ * Felder eines nested-Pfads neben ihm statt darunter – deshalb über den Namen zugeordnet
+ */
+function searchScopes(fields: EsField[]): SearchScope[] {
+  const all: EsField[] = [];
+  const collect = (list: EsField[]) => {
+    for (const f of list) {
+      all.push(f);
+      if (f.nested) collect(f.nested);
+    }
+  };
+  collect(fields);
+  const paths = all.filter((f) => f.type.split(' | ').includes('nested')).map((f) => f.path);
+  const scopeOf = (p: string) => paths.filter((n) => p.startsWith(n + '.')).sort((a, b) => b.length - a.length)[0] ?? '';
+  const scopes = new Map<string, SearchScope>(
+    ['', ...paths.slice(0, SEARCH_KEYWORD_FIELDS)].map((p) => [p, { path: p, keyword: [], fields: [] }]),
+  );
+  const count = new Map<string, number>();
+  const room = (kind: string) => {
+    const n = count.get(kind) ?? 0;
+    count.set(kind, n + 1);
+    return n < SEARCH_KEYWORD_FIELDS;
+  };
+  for (const f of all) {
+    const scope = scopes.get(scopeOf(f.path));
+    if (!scope) continue;
+    for (const k of keywordFields([f])) if (room('keyword')) scope.keyword.push(k);
+    if (f.notIndexed) continue;
+    const types = f.type.split(' | ');
+    const kind = types.some((t) => t in INTEGER_RANGE || t in FLOAT_MAX)
+      ? 'number'
+      : ['date', 'date_nanos', 'boolean', 'ip'].find((t) => types.includes(t))?.replace('_nanos', '');
+    if (kind && room(kind)) scope.fields.push(f);
+  }
+  return [...scopes.values()];
+}
+
+/** term- bzw. range-Abfrage für ein Feld, das nicht aus Text besteht; bei mehreren Typen (Alias) nur, wenn alle das Wort annehmen */
+function typedClause(f: EsField, word: string): object | undefined {
+  const types = f.type.split(' | ');
+  const own = types.filter((t) => !STRING_TYPES.has(t));
+  if (own.every((t) => t === 'date' || t === 'date_nanos')) {
+    // format und Rundung gibt es nur für Datumsfelder: kein Mischtyp mit Text
+    const range = own.length === types.length ? dateRange(word, own.includes('date_nanos')) : undefined;
+    return range ? { range: { [f.path]: range } } : undefined;
+  }
+  let value: string | undefined;
+  for (const t of own) {
+    if (t === 'boolean') value = /^(true|false)$/i.test(word) ? word.toLowerCase() : undefined;
+    else if (t === 'ip') value = net.isIP(word) && !word.includes('%') ? word : undefined;
+    else value = numberFor(t, word);
+    if (value === undefined) return undefined;
+  }
+  return value === undefined ? undefined : { term: { [f.path]: { value } } };
+}
+
+/**
+ * Suchbegriff: jedes Wort muss in irgendeinem Feld treffen. Sonderzeichen maskiert, Wörter als Teilstück (*wort*) über
+ * query_string. Bei keyword-Feldern unterscheidet das Groß und Kleinschreibung (kein Analyzer) – deshalb je Wort zusätzlich
+ * wildcard-Abfragen mit case_insensitive auf den keyword-Feldern (auch den keyword-Unterfeldern von Textfeldern), wie
+ * LOWER(…) LIKE bei den anderen Treibern. Wildcards greifen nicht auf Zahlen, Datum, Boolean und IP (dafür term/range), die
+ * _id (ids) und nested-Dokumente (je Pfad eine nested-Abfrage) erreicht query_string nicht
+ */
+export function searchQuery(text: string, fields: EsField[] = []): object | undefined {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (!words.length) return undefined;
   const esc = (w: string) => w.replace(/[+\-=&|><!(){}[\]^"~*?:\\/]/g, (c) => '\\' + c);
-  const kw = keywordFields.slice(0, SEARCH_KEYWORD_FIELDS);
+  const scopes = searchScopes(fields);
   const perWord = (w: string): object => {
-    const qs = { query_string: { query: `*${esc(w)}*`, lenient: true, analyze_wildcard: true, default_operator: 'AND' } };
-    if (!kw.length) return qs;
     // * und ? im Wort wörtlich (wildcard kennt kein Maskieren mit Backslash für Zeichenklassen – nur diese beiden)
     const value = `*${w.replace(/[*?\\]/g, (c) => '\\' + c)}*`;
-    return { bool: { should: [qs, ...kw.map((f) => ({ wildcard: { [f]: { value, case_insensitive: true } } }))], minimum_should_match: 1 } };
+    const should = (scope: SearchScope): object[] => [
+      {
+        query_string: {
+          query: `*${esc(w)}*`,
+          ...(scope.path ? { fields: [`${scope.path}.*`] } : {}),
+          lenient: true,
+          analyze_wildcard: true,
+          default_operator: 'AND',
+        },
+      },
+      ...scope.keyword.map((f) => ({ wildcard: { [f]: { value, case_insensitive: true } } })),
+      ...scope.fields.map((f) => typedClause(f, w)).filter((c): c is object => !!c),
+    ];
+    const any = (list: object[]) => ({ bool: { should: list, minimum_should_match: 1 } });
+    const [root, ...nested] = scopes;
+    return any([
+      ...should(root),
+      { ids: { values: [w] } },
+      // ignore_unmapped: hinter einem Alias hat nicht jeder Index den Pfad
+      ...nested.map((n) => ({ nested: { path: n.path, ignore_unmapped: true, query: any(should(n)) } })),
+    ]);
   };
   return words.length === 1 ? perWord(words[0]) : { bool: { must: words.map(perWord) } };
 }
@@ -850,7 +991,7 @@ export class ElasticDriver implements MetaDriver {
       }
       if (r.query) must.push(r.query);
     }
-    const s = req.search ? searchQuery(req.search, keywordFields(fields ?? (await this.fields(index)))) : undefined;
+    const s = req.search ? searchQuery(req.search, fields ?? (await this.fields(index))) : undefined;
     if (s) must.push(s);
     if (!must.length) return undefined;
     return must.length === 1 ? must[0] : { bool: { must } };

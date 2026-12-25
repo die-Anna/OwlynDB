@@ -15,6 +15,7 @@
         <input
           type="text"
           placeholder="In allen Spalten suchen (Enter)"
+          [title]="es() ? esSearchHint : ''"
           [readOnly]="locked()"
           [value]="searchDraft()"
           (input)="onSearchInput($any($event.target).value)"

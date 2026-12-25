@@ -679,6 +679,57 @@ async function server(t: Target) {
       assert.equal(await d.countTable(req('kunden', { search: 'bern' })), 10);
     });
 
+    // Review 25.12.2026, #47
+    await step('Suche findet Zahl, Datum, Boolean, IP, _id und nested; Unbekanntes findet nichts', async () => {
+      await admin.request('DELETE', 'suche,suche2?ignore_unavailable=true');
+      const teile = { type: 'nested', properties: { nr: { type: 'long' } } };
+      const properties = {
+        kundennr: { type: 'long' },
+        stufe: { type: 'byte' },
+        guthaben: { type: 'double' },
+        geboren: { type: 'date', format: 'yyyy-MM-dd' },
+        stempel: { type: 'date_nanos' },
+        roh: { type: 'date', index: false },
+        aktiv: { type: 'boolean' },
+        herkunft: { type: 'ip' },
+        positionen: { type: 'nested', properties: { artikel: { type: 'keyword' }, menge: { type: 'integer' }, teile } },
+      };
+      await admin.json('PUT', 'suche', { mappings: { properties } });
+      // zweiter Index hinter demselben Alias: ohne nested-Pfad, kundennr als keyword
+      await admin.json('PUT', 'suche2', { mappings: { properties: { kundennr: { type: 'keyword' } } } });
+      await admin.json('PUT', 'suche/_doc/k-10042?refresh=true', {
+        kundennr: 10042,
+        stufe: 3,
+        guthaben: 10.5,
+        geboren: '2024-06-01',
+        stempel: '2024-06-01T10:00:00.123456789Z',
+        aktiv: true,
+        herkunft: '192.0.2.7',
+        positionen: [{ artikel: 'Schraubenzieher', menge: 77, teile: [{ nr: 555 }] }],
+      });
+      await admin.json('PUT', 'suche2/_doc/x1?refresh=true', { kundennr: 'K-7' });
+      await admin.json('POST', '_aliases', { actions: [{ add: { indices: ['suche', 'suche2'], alias: 'suche_alias' } }] });
+      try {
+        const found = async (search: string, index = 'suche') => (await d.fetchTable(req(index, { search }))).rows.map((r) => r[0]);
+        const words = ['10042', '10,5', '10.5', '2024', '2024-06', '2024-06-01', '2024-06-01T10:00:00', 'TRUE', '192.0.2.7', 'k-10042'];
+        for (const w of [...words, 'Schraubenzieher', 'schraub', '77', '555']) {
+          assert.deepEqual(await found(w), ['k-10042'], w);
+        }
+        assert.deepEqual(await found('10042 Schraubenzieher 2024'), ['k-10042']);
+        assert.deepEqual(await found('10042 gibtsnicht'), []);
+        // nirgends vorhanden – auch Werte, die nicht in jeden Typ passen, ergeben keinen Fehler
+        for (const w of ['gibtsnicht', '99999999999999999999', '3005', '1000-01-01', '2024-13', 'false', '192.0.2.8']) {
+          assert.deepEqual(await found(w), [], w);
+        }
+        assert.equal(await d.countTable(req('suche', { search: '2024' })), 1);
+        assert.deepEqual(await found('10042', 'suche_alias'), ['k-10042']);
+        assert.deepEqual(await found('555', 'suche_alias'), ['k-10042']);
+        assert.deepEqual(await found('K-7', 'suche_alias'), ['x1']);
+      } finally {
+        await admin.request('DELETE', 'suche,suche2');
+      }
+    });
+
     await step('F241: Objektfelder (geo_point) ergeben keine Zusatzspalten', async () => {
       await admin.request('DELETE', 'geo?ignore_unavailable=true');
       await admin.json('PUT', 'geo', { mappings: { properties: { ort: { type: 'geo_point' }, name: { type: 'keyword' } } } });

@@ -75,6 +75,10 @@ export class TableView {
   protected readonly dialect = computed(() => this.state.dialect(this.tab().ref.connectionId));
   /** Elasticsearch: nur lesen, WHERE in SQL von Elasticsearch, Struktur = Felder, DDL = Mapping */
   protected readonly es = computed(() => this.dialect() === 'elasticsearch');
+  /** was die Suche bei Elasticsearch erfasst (searchQuery im Treiber) */
+  protected readonly esSearchHint =
+    'Sucht in Text-, Keyword-, Zahlen-, Datums-, Boolean- und IP-Feldern, in der _id und in nested-Feldern; Wortteile nur in Text und ' +
+    'Keyword. Von den Keyword-, Zahlen-, Datums-, Boolean- und IP-Feldern je höchstens die ersten 50.';
   protected readonly title = computed(() => (this.es() ? this.tab().ref.name : objectName(this.dialect(), this.tab().ref)));
   protected readonly wherePlaceholder = computed(() =>
     this.es() ? "z. B. ort = 'Bern' AND MATCH(notiz, 'Fehler')   (Enter)" : "z. B. ort = 'Bern' AND guthaben > 100   (Enter)",

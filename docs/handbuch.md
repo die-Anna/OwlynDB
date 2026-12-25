@@ -466,8 +466,12 @@ erscheint neben *SSH-Tunnel*).
   Indizes) – ohne die verschachtelten (`nested`), die `_cat/indices` und Kibanas Indexverwaltung mitzählen.
 - **Tabellenansicht:** Spalten aus dem Mapping (Objekte aufgelöst wie `adresse.plz`, `nested` und Listen als JSON), vorne `_id`, bei
   Aliasen auch `_index`. Die WHERE-Bedingung ist SQL von Elasticsearch, z. B. `ort = 'Bern' AND MATCH(notiz, 'Fehler')` (OwlynDB
-  übersetzt sie mit `_sql/translate`); die Suche findet Wörter in allen Feldern, auf `keyword`-Feldern auch ohne Rücksicht auf
-  Groß- und Kleinschreibung. Textfelder lassen sich nur über ein `keyword`-Unterfeld sortieren. Ausgefallene Shards (roter Index)
+  übersetzt sie mit `_sql/translate`); die Suche verlangt, dass jedes Wort in irgendeinem Feld trifft: in Text- und
+  `keyword`-Feldern auch als Wortteil (bei `keyword` ohne Rücksicht auf Groß- und Kleinschreibung), in Zahlen-, Boolean- und IP-Feldern
+  und in der `_id` nur als ganzer Wert, in Datumsfeldern als Jahr, Monat, Tag (`2024`, `2024-06`, `2024-06-01`, in UTC) oder Zeitstempel
+  (`2024-06-01T12:00:00+02:00`), auch innerhalb von `nested`-Feldern. Von den Keyword-, Zahlen-, Datums-, Boolean- und IP-Feldern werden
+  je höchstens die ersten 50 durchsucht.
+  Textfelder lassen sich nur über ein `keyword`-Unterfeld sortieren. Ausgefallene Shards (roter Index)
   sind ein Fehler, kein stilles Teilergebnis; ein geschlossener Index wird als solcher gemeldet. Über Treffer 10 000
   (`index.max_result_window`) hinaus blättert OwlynDB mit Point-in-Time und `search_after` (ab Elasticsearch 7.12): Merkpunkte machen
   Weiter und Zurück billig, die letzten Seiten kommen von hinten (die Gesamtzahl stammt aus demselben Point-in-Time); *Neu laden*

@@ -178,7 +178,7 @@ export interface DumpRequest {
   subset?: { schema: string; name: string; rule: RowRule }[];
   /** Tabellen, auf die verwiesen wird, die aber nicht gewählt sind, mitnehmen (nur die nötigen Zeilen) */
   addReferenced?: boolean;
-  /** Personendaten ersetzen: je Spalte eine Regel; gleicher Wert → gleicher Ersatz */
+  /** Personendaten ersetzen: je Spalte eine Regel; gleicher Wert → gleicher Ersatz. Fehlt = nicht gewünscht, leer = abgelehnt */
   anonymize?: { schema: string; table: string; column: string; rule: AnonRule }[];
 }
 

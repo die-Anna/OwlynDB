@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AnonRule, ForeignKeyInfo, TableInfo } from '../../../shared/api-types';
 import { suggestAnonRule } from '../../../shared/anonymize-rules';
+import { ANON_LOADING, ANON_NO_RULE, anonRequestProblem, anonStartProblem, type AnonState } from '../../../shared/anonymize-start';
 import { Anonymizer, ibanCheck, spreadRules, uniqueColumns } from '../../anonymize';
 
 const key = (n: number) => Buffer.alloc(32, n);
@@ -40,6 +41,29 @@ test('Vorschläge anhand der Spaltennamen (Personen-Tabellen, Text-Spalten)', ()
   // F302: „name“ nur, wenn das letzte Wort des Tabellennamens eine Person meint
   for (const t of ['customer_group', 'user_role', 'client_type', 'member_status', 'agent_queue']) assert.equal(s(t, 'name'), null, t);
   for (const t of ['tbl_kunden', 'Mitarbeiter', 'ShopCustomers', 'users']) assert.equal(s(t, 'name'), 'name', t);
+});
+
+// Review 25.12.2026, #201
+test('Start mit Anonymisieren: erst wenn die Vorschläge da sind und es mindestens eine Regel gibt', () => {
+  const s: AnonState = { data: true, on: true, loading: false, failed: [], rules: 2 };
+  assert.equal(anonStartProblem(s), null);
+  assert.equal(anonStartProblem({ ...s, loading: true }), ANON_LOADING);
+  // auch mit schon vorhandenen Regeln („neu vorschlagen“) fehlen während der Suche noch welche
+  assert.equal(anonStartProblem({ ...s, loading: true, rules: 0 }), ANON_LOADING);
+  assert.equal(anonStartProblem({ ...s, rules: 0 }), ANON_NO_RULE);
+  assert.match(anonStartProblem({ ...s, failed: ['kunden'] }) ?? '', /^Für kunden ließen sich keine Vorschläge laden/);
+  // ausgeschaltet oder ohne Daten gibt es nichts zu ersetzen
+  assert.equal(anonStartProblem({ ...s, on: false, loading: true, rules: 0 }), null);
+  assert.equal(anonStartProblem({ ...s, data: false, loading: true, rules: 0 }), null);
+});
+
+// Review 25.12.2026, #201
+test('Auftrag: Anonymisieren gewünscht, aber ohne Regel wird abgelehnt', () => {
+  const rule = { schema: '', table: 'kunden', column: 'name', rule: 'name' as const };
+  assert.equal(anonRequestProblem({ data: true, anonymize: [] }), ANON_NO_RULE);
+  assert.equal(anonRequestProblem({ data: true, anonymize: [rule] }), null);
+  assert.equal(anonRequestProblem({ data: true }), null);
+  assert.equal(anonRequestProblem({ data: false, anonymize: [] }), null);
 });
 
 test('Zahlenspalten: gleich viele Stellen, passend zum Typ, gleichbleibend; leeren = 0 bzw. NULL', () => {

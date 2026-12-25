@@ -285,7 +285,6 @@ async function server(name: Target) {
             rule('protokoll', { kind: 'dependent' }),
           ],
           addReferenced: false,
-          anonymize: [],
         },
         targetConnectionId: c.id,
         targetDatabase: 'sub_dst3',
@@ -308,6 +307,21 @@ async function server(name: Target) {
     assert.deepEqual(await ids(c.id, 'sub_dst3', 'kunde'), [...kunden].sort((a, b) => a - b));
     const prot = Array.from({ length: 50 }, (_, i) => i + 1).filter((i) => kunden.has(protokollKunde(i)));
     assert.equal((await column(c.id, 'sub_dst3', 'SELECT kunde_id FROM protokoll')).length, prot.length);
+  });
+
+  // Review 25.12.2026, #201
+  await step('Anonymisieren ohne Regel: abgelehnt, die Zieldatenbank wird nicht angelegt', async () => {
+    const req: CopyRequest = {
+      source: { ...source, anonymize: [] },
+      targetConnectionId: c.id,
+      targetDatabase: 'sub_dst4',
+      createDatabase: true,
+      stopOnError: true,
+      transaction: d !== 'mysql',
+    };
+    await assert.rejects(m.startCopy(req), /keine Regel/);
+    await assert.rejects(m.startDump({ ...req.source, targetDialect: d, baseName: 'ohne' }), /keine Regel/);
+    assert.ok(!(await m.listDatabases(c.id)).includes('sub_dst4'));
   });
 
   if (name === 'mysql') {

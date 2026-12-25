@@ -359,6 +359,9 @@
 
       <footer>
         <span class="grow"></span>
+        @if (!job() && t.mode !== 'import' && anonWait(); as wait) {
+          <span class="dim" role="status">{{ wait }}</span>
+        }
         @if (running()) {
           <button type="button" class="btn danger" (click)="cancel()"><app-icon name="stop" /> Abbrechen</button>
         } @else if (job()) {
@@ -366,9 +369,11 @@
         } @else {
           <button type="button" class="btn" (click)="close()">Abbrechen</button>
           @if (t.mode === 'dump') {
-            <button type="submit" class="btn primary" [disabled]="starting() || loading() || !selected().length"><app-icon name="download" /> Dump speichern …</button>
+            <button type="submit" class="btn primary" [disabled]="starting() || loading() || !selected().length || !!anonWait()">
+              <app-icon name="download" /> Dump speichern …
+            </button>
           } @else if (t.mode === 'copy') {
-            <button type="submit" class="btn primary" [disabled]="starting() || loading() || !selected().length || targetDbs() === null || !!copyProblem()">
+            <button type="submit" class="btn primary" [disabled]="starting() || loading() || !selected().length || targetDbs() === null || !!copyProblem() || !!anonWait()">
               <app-icon name="copy" /> Kopieren
             </button>
           } @else {

@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, effect, inject, Injectabl
 import { FormsModule } from '@angular/forms';
 import { DIALECT_LABEL, type AnonRule, type Dialect, type DumpRequest, type JobStatus, type RowRule, type TableInfo } from '../../../../shared/api-types';
 import { ANON_RULES, suggestAnonRule } from '../../../../shared/anonymize-rules';
+import { ANON_LOADING, anonStartProblem } from '../../../../shared/anonymize-start';
 import { keyColumns } from '../../../../shared/sql-util';
 import { api, message } from '../core/api';
 import { AppState } from '../core/state';
@@ -94,7 +95,11 @@ export class DumpDialog {
   /** Struktur je Tabelle (Spalten für „die letzten N nach …“ und das Anonymisieren), bei Bedarf geladen */
   protected infos = signal<ReadonlyMap<string, TableInfo>>(new Map());
   protected anonOn = signal(false);
-  protected anonLoading = signal(false);
+  /** laufende Suchläufe nach Vorschlägen – solange welche laufen, startet nichts */
+  private anonPending = signal(0);
+  protected readonly anonLoading = computed(() => this.anonPending() > 0);
+  /** Tabellen (itemKey), deren Spalten sich beim letzten Suchen nicht laden ließen */
+  private anonFailed = signal<ReadonlySet<string>>(new Set<string>());
   protected anonItems = signal<AnonItem[]>([]);
   /** Tabellen, die beim Dump bzw. Kopieren per Fremdschlüssel ergänzt würden – auch dort Personendaten ersetzen */
   protected extraTables = signal<{ schema: string; name: string }[]>([]);
@@ -127,6 +132,20 @@ export class DumpDialog {
     ...this.selectedTables().map((i) => ({ schema: i.schema, name: i.name, added: false })),
     ...(this.partial() && this.addReferenced() ? this.extraTables().map((t) => ({ ...t, added: true })) : []),
   ]);
+  /** warum mit „Personendaten ersetzen“ (noch) nicht gestartet werden darf; null = startklar */
+  private readonly anonProblem = computed(() =>
+    anonStartProblem({
+      data: this.content() !== 'structure',
+      on: this.anonOn(),
+      loading: this.anonLoading(),
+      failed: this.anonTables()
+        .filter((t) => this.anonFailed().has(this.itemKey(t)))
+        .map((t) => this.label(t)),
+      rules: this.anonItems().length,
+    }),
+  );
+  /** sichtbarer Grund, solange die Start-Knöpfe gesperrt sind */
+  protected readonly anonWait = computed(() => (this.anonProblem() === ANON_LOADING ? ANON_LOADING : null));
   protected readonly schemas = computed(() => [...new Set(this.items().map((i) => i.schema))]);
   protected readonly percent = computed(() => {
     const j = this.job();
@@ -160,7 +179,8 @@ export class DumpDialog {
         this.error.set(null);
         // Ladevorgänge für ein früheres Ziel enden still (stale) – ihre Anzeige „lädt …“ nicht stehen lassen
         this.loading.set(false);
-        this.anonLoading.set(false);
+        this.anonPending.set(0);
+        this.anonFailed.set(new Set<string>());
         this.starting.set(false);
         if (!t) return;
         const d = this.state.dialect(t.connectionId);
@@ -357,7 +377,9 @@ export class DumpDialog {
       out.subset = parts.map((i) => ({ schema: i.schema, name: i.name, rule: this.rowRule(i) }));
       out.addReferenced = this.addReferenced();
     }
-    if (this.anonOn() && this.anonItems().length) {
+    if (this.anonOn()) {
+      const problem = this.anonProblem();
+      if (problem) throw new Error(problem);
       out.anonymize = this.anonItems().map(({ schema, table, column, rule }) => ({ schema, table, column, rule }));
     }
     return out;
@@ -404,9 +426,9 @@ export class DumpDialog {
   protected async suggest() {
     const target = this.svc.target();
     if (!target) return;
-    this.anonLoading.set(true);
+    this.anonPending.update((n) => n + 1);
+    this.anonFailed.set(new Set<string>());
     try {
-      const have = new Set(this.anonItems().map((a) => `${a.schema}\u0000${a.table}\u0000${a.column}`));
       const found: AnonItem[] = [];
       const extra = await this.referencedTables();
       if (this.stale(target)) return;
@@ -414,14 +436,19 @@ export class DumpDialog {
       for (const t of [...this.selectedTables(), ...extra]) {
         const info = await this.loadInfo(t.schema, t.name);
         if (this.stale(target)) return;
+        if (!info) this.anonFailed.update((s) => new Set(s).add(this.itemKey(t)));
         for (const c of info?.columns ?? []) {
           const rule = suggestAnonRule(t.name, c.name, c.dataType);
-          if (rule && !have.has(`${t.schema}\u0000${t.name}\u0000${c.name}`)) found.push({ schema: t.schema, table: t.name, column: c.name, type: c.dataType, rule });
+          if (rule) found.push({ schema: t.schema, table: t.name, column: c.name, type: c.dataType, rule });
         }
       }
-      this.anonItems.update((l) => [...l, ...found]);
+      // vorhandene Einträge erst jetzt ausnehmen: während des Suchens können welche dazugekommen sein
+      this.anonItems.update((l) => {
+        const have = new Set(l.map((a) => `${a.schema}\u0000${a.table}\u0000${a.column}`));
+        return [...l, ...found.filter((a) => !have.has(`${a.schema}\u0000${a.table}\u0000${a.column}`))];
+      });
     } finally {
-      if (!this.stale(target)) this.anonLoading.set(false);
+      if (!this.stale(target)) this.anonPending.update((n) => n - 1);
     }
   }
 

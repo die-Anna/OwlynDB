@@ -38,6 +38,7 @@ import type {
   TableDataRequest,
   ThemeMode,
 } from '../shared/api-types';
+import { anonRequestProblem } from '../shared/anonymize-start';
 import { rowCountsText } from '../shared/row-counts';
 import { rerunBlocker } from '../shared/sql-guard';
 import { quoteIdent } from '../shared/sql-util';
@@ -746,6 +747,8 @@ export class Manager implements DbvApi {
 
   startDump = async (req: DumpRequest): Promise<string | null> => {
     sqlOnly([await this.store.get(req.connectionId)], 'Einen Dump');
+    const noRule = anonRequestProblem(req);
+    if (noRule) throw new Error(noRule);
     const file = await this.host.saveFile(req.baseName, 'sql');
     if (!file) return null;
     const c = await this.store.get(req.connectionId);
@@ -775,6 +778,8 @@ export class Manager implements DbvApi {
     const db = req.targetDatabase.trim();
     if (!db) throw new Error('Bitte eine Zieldatenbank angeben.');
     if (!source.tables.length && !source.views.length) throw new Error('Bitte mindestens eine Tabelle wählen.');
+    const noRule = anonRequestProblem(source);
+    if (noRule) throw new Error(noRule);
     const sameDb = 'Quelle und Ziel sind dieselbe Datenbank – bitte eine andere Zieldatenbank wählen oder eine neue anlegen.';
     if (sameDatabase(src, source.database, dst, db)) throw new Error(sameDb);
     const sd = await this.driver(source.connectionId);

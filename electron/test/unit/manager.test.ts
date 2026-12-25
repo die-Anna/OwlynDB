@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { ExportOptions } from '../../../shared/api-types';
+import type { CopyRequest, DumpRequest, ExportOptions } from '../../../shared/api-types';
 import type { ConnectionStore } from '../../connection-store';
 import { BaseSession, type MetaDriver, type RowSink } from '../../drivers/common';
 import { Manager } from '../../manager';
@@ -53,6 +53,15 @@ test('fehlgeschlagener Aufbau: alle Wartenden bekommen den Fehler, der nächste 
   assert.equal(n.starts, 1);
   await assert.rejects(m.connect('a'), /kein Server/);
   assert.equal(n.starts, 2);
+});
+
+// Review 25.12.2026, #201
+test('Dump und Kopie: Anonymisieren ohne eine einzige Regel wird abgelehnt, bevor etwas geschieht', async () => {
+  const { m, n } = setup();
+  const source = { connectionId: 'a', database: 'shop', tables: [{ schema: '', name: 'kunden' }], views: [], data: true, anonymize: [] };
+  await assert.rejects(m.startDump(source as unknown as DumpRequest), /keine Regel/);
+  await assert.rejects(m.startCopy({ source, targetConnectionId: 'b', targetDatabase: 'kopie' } as unknown as CopyRequest), /keine Regel/);
+  assert.equal(n.starts, 0, 'keine Verbindung aufgebaut, nichts angelegt');
 });
 
 test('openWork meldet die von der Oberfläche gemeldeten ungespeicherten Tabellen (F189)', async () => {

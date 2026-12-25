@@ -44,6 +44,9 @@ async function step(name: string, fn: () => Promise<void> | void) {
   }
 }
 
+/** 1000, wie es in den Meldungen steht (das Trennzeichen hängt an der ICU-Fassung) */
+const THOUSAND = (1000).toLocaleString('de-CH');
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Anweisungen ausführen (je Eintrag eine), Fehler werfen; ms = Dauer */
@@ -113,6 +116,7 @@ async function mysqlTests(t: 'mysql' | 'mariadb') {
     'INSERT INTO nums SELECT a.x * 100 + b.x * 10 + c.x + 1 FROM d a, d b, d c',
     'CREATE PROCEDURE many() SELECT a.n FROM nums a, nums b LIMIT 30000',
   ]);
+  const count = async (table: string) => Number((await run(sid, `SELECT COUNT(*) FROM ${table}`)).results[0].rows[0][0]);
 
   // Review 25.12.2026, #83
   await step('Strom: ein Fehler des Abnehmers kommt unverändert an, nur ein Abbruch heißt „Abgebrochen.“', async () => {
@@ -186,6 +190,64 @@ async function mysqlTests(t: 'mysql' | 'mariadb') {
     const s = (await run(sid, 'SELECT n FROM nums FOR UPDATE', 10)).results[0];
     assert.equal(s.rows.length, 10);
     assert.equal(s.totalRows, 1000);
+  });
+
+  // Review 25.12.2026, #1
+  await step('Funktion, die schreibt: die Anweisung läuft zu Ende, angezeigt sind max. Zeilen', async () => {
+    await run(sid, [
+      'CREATE TABLE quelle (id INT PRIMARY KEY)',
+      'INSERT INTO quelle SELECT (b.x * 1000) + a.n FROM nums a, d b WHERE b.x < 5',
+      'CREATE TABLE gemerkt (id INT)',
+    ]);
+    await run(sid, 'CREATE FUNCTION Merke(i INT) RETURNS INT DETERMINISTIC MODIFIES SQL DATA BEGIN INSERT INTO gemerkt VALUES (i); RETURN i; END');
+    for (const sql of ['SELECT merke(id) FROM quelle', 'SELECT stream_test.`MERKE`(id) FROM quelle ORDER BY id']) {
+      await run(sid, 'DELETE FROM gemerkt');
+      const r = await run(sid, sql);
+      assert.equal(r.results[0].rows.length, 1000);
+      assert.equal(r.results[0].totalRows, 5000);
+      assert.equal(await count('gemerkt'), 5000);
+      assert.deepEqual(r.messages, [
+        `Die Anweisung ruft „merke“ auf; die Funktion kann Daten ändern. Sie lief deshalb zu Ende, angezeigt sind die ersten ${THOUSAND} Zeilen.`,
+      ]);
+    }
+    const few = await run(sid, 'SELECT merke(id) FROM quelle WHERE id <= 3');
+    assert.deepEqual(few.messages, [], 'ohne abgeschnittenes Ergebnis kein Hinweis');
+  });
+
+  await step('nur lesende Funktion, Name nur in Text oder Kommentar: die Zeilengrenze greift', async () => {
+    await run(sid, 'CREATE FUNCTION schaue(i INT) RETURNS INT DETERMINISTIC READS SQL DATA RETURN (SELECT COUNT(*) FROM gemerkt WHERE id = i)');
+    for (const sql of ['SELECT schaue(id) FROM quelle', "SELECT 'merke(1)' AS t, id /* merke(2) */ FROM quelle -- merke(3)"]) {
+      const r = await run(sid, sql);
+      assert.equal(r.results[0].rows.length, 1000, sql);
+      assert.equal(r.results[0].totalRows, undefined, sql);
+      assert.deepEqual(r.messages, [], sql);
+    }
+  });
+
+  await step('neue Funktion desselben Tabs wird sofort erkannt, auch im selben Lauf angelegt', async () => {
+    const body = 'RETURNS INT DETERMINISTIC MODIFIES SQL DATA BEGIN INSERT INTO gemerkt VALUES (i); RETURN i; END';
+    await run(sid, 'SELECT schaue(id) FROM quelle'); // Liste ist jetzt gemerkt
+    await run(sid, 'CREATE FUNCTION neu(i INT) ' + body);
+    assert.equal((await run(sid, 'SELECT neu(id) FROM quelle')).results[0].totalRows, 5000);
+    const r = await run(sid, ['CREATE FUNCTION gleich(i INT) ' + body, 'SELECT gleich(id) FROM quelle']);
+    assert.equal(r.results[0].totalRows, 5000);
+  });
+
+  await step('die Frage nach den Funktionen lässt ROW_COUNT(), Warnungen und die offene Transaktion stehen', async () => {
+    await run(sid, 'SELECT merke(id) FROM quelle');
+    assert.equal(Number((await run(sid, 'SELECT ROW_COUNT() AS rc')).results[0].rows[0][0]), -1);
+    await run(sid, 'SELECT merke(id) FROM quelle');
+    await run(sid, 'INSERT INTO gemerkt VALUES (1),(2),(3)');
+    assert.equal(Number((await run(sid, 'SELECT ROW_COUNT() AS rc')).results[0].rows[0][0]), 3);
+    const same = await run(sid, ['INSERT INTO gemerkt VALUES (1),(2)', 'SELECT ROW_COUNT() AS rc']);
+    assert.equal(Number(same.results[0].rows[0][0]), 2);
+    await run(sid, "SELECT CAST('abc' AS SIGNED) AS v, merke(1)");
+    assert.equal((await run(sid, 'SHOW WARNINGS')).results[0].rows.length, 1);
+    await run(sid, ['START TRANSACTION', 'DELETE FROM gemerkt']);
+    const open = await run(sid, 'SELECT merke(id) FROM quelle');
+    assert.equal(open.results[0].totalRows, 5000);
+    assert.equal(open.inTransaction, true);
+    await run(sid, 'ROLLBACK');
   });
 
   await step('ROW_COUNT() und Warnungen überstehen den nächsten Lauf', async () => {
@@ -310,6 +372,52 @@ async function postgresTests() {
     const s = (await run(sid, 'SELECT n FROM t FOR UPDATE', 100)).results[0];
     assert.equal(s.rows.length, 100);
     assert.equal(s.totalRows, 3000);
+  });
+
+  // Review 25.12.2026, #1
+  await step('Funktion, die schreibt: die Anweisung läuft zu Ende; STABLE, Text und Kommentar begrenzen wie bisher', async () => {
+    await run(sid, [
+      'DROP SCHEMA IF EXISTS stream_fn CASCADE',
+      'CREATE SCHEMA stream_fn',
+      'SET search_path = stream_fn, public',
+      'CREATE TABLE quelle AS SELECT generate_series(1, 5000) AS id',
+      'CREATE TABLE gemerkt (id int)',
+      'CREATE FUNCTION "Merke"(i int) RETURNS int LANGUAGE sql AS $$ INSERT INTO stream_fn.gemerkt VALUES (i) RETURNING id $$',
+      'CREATE FUNCTION merke(i int) RETURNS int LANGUAGE sql VOLATILE AS $$ INSERT INTO stream_fn.gemerkt VALUES (i) RETURNING id $$',
+      'CREATE FUNCTION schaue(i int) RETURNS int LANGUAGE sql STABLE AS $$ SELECT i $$',
+    ]);
+    const count = async () => Number((await run(sid, 'SELECT COUNT(*) FROM gemerkt')).results[0].rows[0][0]);
+    for (const [sql, name] of [['SELECT MERKE(id) FROM quelle', 'merke'], ['SELECT stream_fn."Merke"(id) FROM quelle ORDER BY id', 'Merke']]) {
+      await run(sid, 'TRUNCATE gemerkt');
+      const r = await run(sid, sql);
+      assert.equal(r.results[0].rows.length, 1000);
+      assert.equal(r.results[0].totalRows, 5000);
+      assert.equal(await count(), 5000);
+      assert.deepEqual(r.messages, [
+        `Die Anweisung ruft „${name}“ auf; die Funktion kann Daten ändern. Sie lief deshalb zu Ende, angezeigt sind die ersten ${THOUSAND} Zeilen.`,
+      ]);
+    }
+    for (const sql of ['SELECT schaue(id) FROM quelle', "SELECT 'merke(1)' AS t, id /* merke(2) */ FROM quelle -- merke(3)", 'SELECT abs(id) FROM quelle']) {
+      const r = await run(sid, sql);
+      assert.equal(r.results[0].rows.length, 1000, sql);
+      assert.equal(r.results[0].totalRows, undefined, sql);
+      assert.deepEqual(r.messages, [], sql);
+    }
+    const later = await run(sid, ['CREATE FUNCTION neu(i int) RETURNS int LANGUAGE sql AS $$ SELECT i $$', 'SELECT neu(id) FROM quelle']);
+    assert.equal(later.results[0].totalRows, 5000);
+  });
+
+  await step('die Frage nach den Funktionen stört weder offene noch gescheiterte Transaktion', async () => {
+    await run(sid, ['TRUNCATE gemerkt', 'BEGIN', 'SET LOCAL statement_timeout = 12345']);
+    const r = await run(sid, ['SELECT merke(id) FROM quelle', 'SELECT current_setting(\'statement_timeout\') AS t']);
+    assert.equal(r.results[0].totalRows, 5000);
+    assert.equal(r.results[1].rows[0][0], '12345ms');
+    assert.equal(r.inTransaction, true);
+    await runError(sid, 'SELECT 1/0');
+    assert.match(await runError(sid, 'SELECT merke(id) FROM quelle'), /current transaction is aborted|abgebrochen/i);
+    await run(sid, 'ROLLBACK');
+    assert.equal((await run(sid, "SELECT current_setting('statement_timeout') AS t")).results[0].rows[0][0], '0');
+    await run(sid, ['DROP SCHEMA stream_fn CASCADE', 'RESET search_path']);
   });
 
   await step('Export: alles noch einmal, bytea vollständig', async () => {

@@ -21,6 +21,7 @@ import type {
   SearchHit,
   ServerSession,
 } from '../../shared/api-types';
+import { calledNames, type StoredFunction, writingFunctionNames } from '../../shared/sql-guard';
 import { literal } from '../../shared/sql-util';
 import { mysqlJsonPlan, mysqlTreePlan } from '../plan';
 import {
@@ -36,8 +37,10 @@ import {
   groupIncoming,
   MetaDriver,
   exportCell,
+  FUNCTION_LOOKUP_TIMEOUT_MS,
   normalizeCell,
   textCutFlag,
+  ranToEndNote,
   NUMERIC_TYPE,
   ResultCollector,
   RowSink,
@@ -131,6 +134,16 @@ function withoutLeadingComments(sql: string): string {
 }
 
 const quote = (s: string) => '`' + s.replace(/`/g, '``') + '`';
+
+const STORED_FUNCTIONS = `SELECT ROUTINE_NAME AS name, SQL_DATA_ACCESS AS access, ROUTINE_DEFINITION AS body
+  FROM information_schema.ROUTINES
+ WHERE ROUTINE_TYPE = 'FUNCTION' AND ROUTINE_SCHEMA NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')`;
+/** so lange gilt die gemerkte Liste der schreibenden Funktionen (andere Programme legen auch welche an) */
+const FUNCTION_CACHE_MS = 60_000;
+/** CREATE/ALTER/DROP FUNCTION (mit OR REPLACE, DEFINER=…, AGGREGATE); Gruppe: der Name ohne Datenbank */
+const FUNCTION_DDL = /^(?:CREATE|ALTER|DROP)\b[^(]*?\bFUNCTION\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:(?:`[^`]*`|[^\s.(`]+)\s*\.\s*)?(`[^`]*`|[^\s(;`]+)/i;
+/** ein SELECT ohne FROM liefert eine Zeile und braucht keine Grenze, z. B. SELECT ROW_COUNT() */
+const WITHOUT_FROM = /^SELECT\b(?![\s\S]*\bFROM\b)/i;
 
 /** Typen, die sich nicht als Text durchsuchen lassen – nur der Typname zählt, nicht die Werteliste eines enum('…')/set('…') */
 const NOT_SEARCHABLE = /^((tiny|medium|long)?blob|(var)?binary|geometry|geomcollection|geometrycollection|point|multipoint|polygon|multipolygon|linestring|multilinestring)$/i;
@@ -769,9 +782,33 @@ export class MysqlDriver implements MetaDriver {
     }
   }
 
+  /**
+   * Gespeicherte Funktionen für die Prüfung vor einer Abfrage: über den Pool, damit ROW_COUNT(), Warnungen und die
+   * Transaktion des Abfrage-Tabs unberührt bleiben. Mit Frist; eine hängende Verbindung wird verworfen.
+   */
+  private async storedFunctions(): Promise<StoredFunction[]> {
+    const p = this.pool.getConnection();
+    let conn: mysql.PoolConnection;
+    try {
+      conn = await withTimeout(p, FUNCTION_LOOKUP_TIMEOUT_MS, 'Das Warten auf eine freie Verbindung');
+    } catch (e) {
+      void p.then((c) => c.release(), () => undefined);
+      throw e;
+    }
+    try {
+      const query = conn.query<mysql.RowDataPacket[]>(STORED_FUNCTIONS);
+      const [rows] = await withTimeout(query, FUNCTION_LOOKUP_TIMEOUT_MS, 'Die Liste der Funktionen');
+      conn.release();
+      return rows as unknown as StoredFunction[];
+    } catch (e) {
+      conn.destroy();
+      throw e;
+    }
+  }
+
   async openSession(database?: string): Promise<Session> {
     const conn = await mysql.createConnection({ ...baseOptions(this.cfg), database: database || this.cfg.database || undefined });
-    const s = new MysqlSession(conn, this.cfg);
+    const s = new MysqlSession(conn, this.cfg, () => this.storedFunctions());
     s.readOnly = !!this.cfg.readOnly;
     try {
       await s.init();
@@ -939,10 +976,18 @@ class MysqlSession extends BaseSession {
   private selectLimit: number | null = null;
   private selectLimitFailed = false;
   private exportPrepared = false;
+  /** schreibende gespeicherte Funktionen, siehe lookupWriters */
+  private writerCache?: { at: number; names: Set<string> };
+  /** Anweisungen des laufenden Laufs, die solche aufrufen (für den Hinweis in den Meldungen) */
+  private calling = new Map<string, string[]>();
+  /** die Grenze ist wegen einer solchen Funktion aufgehoben */
+  private limitLifted = false;
 
   constructor(
     private conn: mysql.Connection,
     private cfg: DriverConfig,
+    /** gespeicherte Funktionen lesen – über den Pool des Treibers, nicht über diese Sitzung */
+    private storedFunctions: () => Promise<StoredFunction[]>,
   ) {
     super();
     // getrennt (z. B. Proxy-Timeout): beim nächsten Ausführen neu verbinden
@@ -1054,20 +1099,64 @@ class MysqlSession extends BaseSession {
       await this.conn.query(`SET SESSION net_write_timeout = ${NET_WRITE_TIMEOUT_S}`).catch(() => undefined);
     }
     let want: number | null | undefined;
+    let lifted = false;
+    this.calling.clear();
+    if (statements.some((s) => FUNCTION_DDL.test(withoutLeadingComments(s.sql)))) this.writerCache = undefined;
     if (kind !== 'run') want = null;
     else if (maxRows > 0) {
       const code = statements.map((s) => withoutLeadingComments(s.sql));
       if (code.some((c) => NEEDS_ALL_ROWS.test(c))) want = null;
-      else if (code.some((c) => RETURNS_ROWS.test(c))) want = maxRows + 1;
+      else if (code.some((c) => RETURNS_ROWS.test(c))) {
+        // Funktionen, die schreiben können: die Grenze führte sie nur für max. Zeilen + 1 aus
+        if (!this.readOnly) await this.findWritingCalls(statements);
+        lifted = this.calling.size > 0;
+        if (lifted) want = null;
+        // nach einem Lauf ohne Grenze: SELECT ROW_COUNT() & Co. nicht durch das SET verfälschen
+        else if (!this.limitLifted || !code.every((c) => WITHOUT_FROM.test(c))) want = maxRows + 1;
+      }
     }
     if (want === undefined || want === this.selectLimit || this.selectLimitFailed) return;
     try {
       await this.conn.query(`SET SESSION sql_select_limit = ${want ?? 'DEFAULT'}`);
       this.selectLimit = want;
+      this.limitLifted = lifted;
     } catch (e) {
       if (this.isConnectionLoss(e)) throw e;
       // z. B. ein Proxy, der die Variable nicht kennt: dann eben ohne Grenze (die Anzeige behält trotzdem nur max. Zeilen)
       this.selectLimitFailed = true;
+    }
+  }
+
+  /**
+   * Welche Anweisungen rufen eine Funktion auf, die schreiben kann? Die Liste gilt höchstens eine Minute und nicht über
+   * CREATE/ALTER/DROP FUNCTION in diesem Tab hinaus. Lässt sie sich nicht lesen, gilt die Zeilengrenze wie sonst.
+   */
+  private async findWritingCalls(statements: StatementInput[]): Promise<void> {
+    const calls = statements
+      .filter((s) => RETURNS_ROWS.test(withoutLeadingComments(s.sql)))
+      .map((s) => ({ sql: s.sql, names: calledNames(s.sql, 'mysql') }))
+      .filter((c) => c.names.length);
+    if (!calls.length) return;
+    // erst in diesem Lauf angelegt: noch nicht im Katalog, also vorsichtshalber als schreibend
+    const created = new Set<string>();
+    for (const s of statements) {
+      const m = FUNCTION_DDL.exec(withoutLeadingComments(s.sql));
+      if (m) created.add(m[1].replace(/`/g, '').toLowerCase());
+    }
+    let writers = this.writerCache && Date.now() - this.writerCache.at < FUNCTION_CACHE_MS ? this.writerCache.names : undefined;
+    if (!writers) {
+      try {
+        writers = writingFunctionNames(await this.storedFunctions());
+        // mit Funktions-DDL im Lauf ist die Liste gleich wieder veraltet
+        const changes = statements.some((s) => FUNCTION_DDL.test(withoutLeadingComments(s.sql)));
+        this.writerCache = changes ? undefined : { at: Date.now(), names: writers };
+      } catch {
+        writers = new Set();
+      }
+    }
+    for (const c of calls) {
+      const found = c.names.filter((n) => writers.has(n) || created.has(n));
+      if (found.length) this.calling.set(c.sql, found);
     }
   }
 
@@ -1095,6 +1184,8 @@ class MysqlSession extends BaseSession {
       },
     });
     out.sets = sets.map((s) => s.result(this.selectLimit ?? undefined));
+    const writers = this.calling.get(sql);
+    if (writers && out.sets.some((s) => s.truncated)) this.messages.push(ranToEndNote(writers, maxRows));
     return out;
   }
 

@@ -126,7 +126,12 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
   (`sql_select_limit`, wie Connector/J) und PostgreSQL (Cursor) hören danach von selbst auf; SQL Server bricht in einem lesenden Batch
   die letzte Ergebnismenge ab (ein Abbruch beendet den ganzen Batch – frühere Ergebnisse kommen deshalb ganz). Sonst wird der Rest nur
   gezählt („5 000 von 123 456 Zeilen“). Nicht begrenzt werden Pläne, `FOR UPDATE` (sonst wären nur die ersten Zeilen gesperrt) und
-  Prozeduren. Binärwerte bis 1 KB erscheinen ganz, längere gekürzt. Texte erscheinen bis 1 MiB ganz; längere sind gekennzeichnet, in
+  Prozeduren. Ebenfalls zu Ende läuft eine Abfrage, die eine gespeicherte Funktion aufruft, die Daten ändern kann (PostgreSQL:
+  `VOLATILE`; MySQL/MariaDB: nicht als `NO SQL` oder `READS SQL DATA` deklariert, mit schreibendem oder nicht lesbarem Rumpf); die
+  Meldungen nennen sie. Funktionen, die nur lesen, deshalb als `STABLE` bzw. `READS SQL DATA` deklarieren. Nicht erkannt werden
+  Funktionen, die erst in einer View oder einem Trigger aufgerufen werden, und bei MySQL/MariaDB solche, die ein anderes Programm in
+  der letzten Minute angelegt hat.
+  Binärwerte bis 1 KB erscheinen ganz, längere gekürzt. Texte erscheinen bis 1 MiB ganz; längere sind gekennzeichnet, in
   der Tabellenansicht lässt sich eine solche Zelle nicht bearbeiten, und der Export der geladenen Zeilen speichert sie gekürzt (mit
   Hinweis).
 - **Formatieren** (`Umschalt+Alt+F` oder Knopf im Abfrage-Tab): ganzer Text bzw. Markierung, passend zum Datenbanktyp; jede Anweisung

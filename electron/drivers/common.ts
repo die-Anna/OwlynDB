@@ -386,6 +386,19 @@ export function textCutFlag(rows: Cell[][]): { textCut?: boolean } {
   return rows.some((r) => r.some(isCutText)) ? { textCut: true } : {};
 }
 
+/** so lange darf die Frage nach schreibenden Funktionen dauern; danach läuft die Anweisung wie sonst mit Zeilengrenze */
+export const FUNCTION_LOOKUP_TIMEOUT_MS = 3000;
+
+/** Hinweis, wenn eine Anweisung wegen einer Funktion nicht bei max. Zeilen beendet wurde */
+export function ranToEndNote(functions: string[], maxRows: number): string {
+  const one = functions.length === 1;
+  const names = functions.map((n) => `„${n}“`).join(', ');
+  return (
+    `Die Anweisung ruft ${names} auf; die ${one ? 'Funktion kann' : 'Funktionen können'} Daten ändern. ` +
+    `Sie lief deshalb zu Ende, angezeigt sind die ersten ${maxRows.toLocaleString('de-CH')} Zeilen.`
+  );
+}
+
 /** Abfrage-Arten für BaseSession.prepare */
 export type RunKind = 'run' | 'explain' | 'export';
 

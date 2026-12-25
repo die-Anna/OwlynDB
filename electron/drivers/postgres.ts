@@ -37,8 +37,10 @@ import {
   KILL_TEXT,
   MetaDriver,
   exportCell,
+  FUNCTION_LOOKUP_TIMEOUT_MS,
   normalizeCell,
   textCutFlag,
+  ranToEndNote,
   ResultCollector,
   RowSink,
   Session,
@@ -49,6 +51,7 @@ import {
   withTimeout,
   WriteOp,
 } from './common';
+import { calledNames } from '../../shared/sql-guard';
 import { splitSql } from '../../shared/sql-splitter';
 import type { ExportCell } from '../export';
 import { openTunnelForPg } from './tunnel';
@@ -121,6 +124,8 @@ const SIMPLE_ONLY = /^COPY\b|\bFOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|KEY\s+SHARE|SHA
  * ein Weg zum Server statt drei (zählt beim Einspielen tausender Anweisungen).
  */
 const RETURNS_ROWS = /^(?:\(|SELECT\b|WITH\b|VALUES\b|TABLE\b|SHOW\b|EXPLAIN\b|FETCH\b|EXECUTE\b)/i;
+/** Anweisungen, deren Funktionsaufrufe der Cursor nur für die abgeholten Zeilen ausführte (die übrigen laufen ohnehin ganz) */
+const MAY_CALL = /^(?:\(|SELECT\b|WITH\b|VALUES\b|TABLE\b)/i;
 
 function withoutLeadingComments(sql: string): string {
   return sql.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '');
@@ -1130,6 +1135,14 @@ class PostgresSession extends BaseSession {
     const code = withoutLeadingComments(sql);
     // maxRows 0 = alle Zeilen (Einspielen, Kopieren): dann keine Zeilengrenze über den Cursor
     if (maxRows <= 0 || !RETURNS_ROWS.test(code) || SIMPLE_ONLY.test(code) || splitSql(sql, 'postgres').length > 1) return this.execSimple(sql, maxRows);
+    // Funktionen, die schreiben können: der Cursor führte sie nur für max. Zeilen + 1 aus, und das würde festgeschrieben
+    const writers = this.readOnly || !MAY_CALL.test(code) ? [] : await this.writingFunctions(sql);
+    if (this.cancelRequested) throw new Error(ABORTED);
+    if (writers.length) {
+      const out = await this.execSimple(sql, maxRows);
+      if (out.sets.some((s) => s.truncated)) this.messages.push(ranToEndNote(writers, maxRows));
+      return out;
+    }
     const limit = maxRows + 1;
     const cursor = this.client.query(cursorFor(sql));
     const rows = await readCursor(cursor, limit);
@@ -1148,6 +1161,38 @@ class PostgresSession extends BaseSession {
   }
 
   /** mehrere Anweisungen in einem Text: einfache Abfrage, Zeilen einzeln (über max. Zeilen hinaus nur gezählt) */
+  /**
+   * Aufgerufene Funktionen, die Daten ändern können: VOLATILE, nicht aus dem Server selbst. Alles in einem Weg zum Server,
+   * mit eigener Frist und zurückgerollt (in einer offenen Transaktion bis zum Savepoint – ein Fehler bräche sie sonst ab).
+   * [] auch, wenn sich das nicht feststellen lässt: dann gilt die Zeilengrenze wie sonst.
+   */
+  private async writingFunctions(sql: string): Promise<string[]> {
+    const names = calledNames(sql, 'postgres');
+    const status = this.client.getTransactionStatus?.();
+    if (!names.length || status === 'E') return [];
+    const mark = 'owlyndb_funktionen';
+    const [open, close] = status === 'T' ? [`SAVEPOINT ${mark}`, `ROLLBACK TO SAVEPOINT ${mark}; RELEASE SAVEPOINT ${mark}`] : ['BEGIN', 'ROLLBACK'];
+    let found: string[] = [];
+    try {
+      const r = (await this.client.query(
+        `${open}; SET LOCAL statement_timeout = ${FUNCTION_LOOKUP_TIMEOUT_MS};
+         SELECT DISTINCT p.proname AS name FROM pg_catalog.pg_proc p
+           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+           JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+          WHERE p.proname IN (${names.map((n) => this.client.escapeLiteral(n)).join(', ')}) AND p.provolatile = 'v'
+            AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND l.lanname NOT IN ('c', 'internal')
+          ORDER BY 1`,
+      )) as unknown as pg.QueryResult<{ name: string }>[];
+      found = r[2].rows.map((x) => x.name);
+    } catch (e) {
+      if (this.isConnectionLoss(e)) throw e;
+    }
+    await this.client.query(close).catch((e) => {
+      if (this.isConnectionLoss(e)) throw e;
+    });
+    return found;
+  }
+
   private execSimple(sql: string, maxRows: number): Promise<ExecResult> {
     return new Promise<ExecResult>((resolve, reject) => {
       const q = new pg.Query({ text: sql, rowMode: 'array' } as pg.QueryConfig);

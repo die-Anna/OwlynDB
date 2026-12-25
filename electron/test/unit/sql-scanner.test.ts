@@ -2,7 +2,7 @@
    shared/sql-guard.ts (readOnlyViolation, riskyStatements, batchHasSeveralStatements) und shared/sql-splitter.ts */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { batchHasSeveralStatements, readOnlyViolation, riskyStatements } from '../../../shared/sql-guard';
+import { batchHasSeveralStatements, calledNames, readOnlyViolation, riskyStatements, writingFunctionNames } from '../../../shared/sql-guard';
 import { splitSql } from '../../../shared/sql-splitter';
 
 const allowed = (sql: string, d: 'mysql' | 'postgres' | 'mssql') => assert.equal(readOnlyViolation(sql, d), null, sql);
@@ -30,6 +30,40 @@ test('F175: MySQL führt /*! … */ und /*M! … */ aus – der Inhalt wird gepr
   refused("SELECT /*! GET_LOCK('a', 10) */", 'mysql', /get_lock/);
   // ein gewöhnlicher Kommentar bleibt ein Kommentar
   allowed('SELECT 1 /* INSERT INTO t */ FROM t', 'mysql');
+});
+
+// Review 25.12.2026, #1
+test('Funktionsaufrufe: Name vor der Klammer, nicht in Zeichenketten und Kommentaren', () => {
+  const pg = (sql: string) => calledNames(sql, 'postgres');
+  const my = (sql: string) => calledNames(sql, 'mysql');
+  assert.deepEqual(pg('SELECT Merke(id), shop.f2a (id) FROM kunden'), ['merke', 'f2a']);
+  assert.deepEqual(pg('SELECT "Merke"(1), shop."zähle ""alle"""(2), zähle(3)'), ['Merke', 'zähle "alle"', 'zähle']);
+  assert.deepEqual(pg("SELECT 'merke(1)', E'a\\'merke(2)', $$merke(3)$$ -- merke(4)\n/* merke(5) /* */ */"), []);
+  assert.deepEqual(pg('SELECT merke /* hier */ (1)'), ['merke']);
+  assert.deepEqual(my('SELECT Shop.Merke(id), `Zähle`(1), "x_y"(2) FROM kunden'), ['merke', 'zähle', 'x_y']);
+  assert.deepEqual(my("SELECT 'merke(1)', 'a\\'merke(2)' # merke(3)\n-- merke(4)\n/* merke(5) */"), []);
+  assert.deepEqual(my('SELECT /*! merke(1) */ 1'), ['merke']);
+  assert.deepEqual(my('SELECT 2(1)'), []);
+});
+
+// Review 25.12.2026, #1
+test('MySQL: harmlos ist eine Funktion nur mit lesender Angabe und lesbarem Rumpf, der nichts schreibt', () => {
+  const f = (name: string, body: string | null, access = 'READS SQL DATA') => ({ name, access, body });
+  const writers = writingFunctionNames([
+    f('Liest', "RETURN (SELECT REPLACE(INSERT(name, 1, 0, 'x'), 'a', TRUNCATE(1.5, 0)) FROM kunden WHERE note <> 'DELETE') -- UPDATE"),
+    f('rechnet', 'RETURN 1', 'NO SQL'),
+    f('enthaelt', 'RETURN 1', 'CONTAINS SQL'),
+    f('aendert', 'RETURN 1', 'MODIFIES SQL DATA'),
+    f('luegt', 'BEGIN INSERT INTO log VALUES (1); RETURN 1; END'),
+    f('ersetzt', 'BEGIN REPLACE log VALUES (1); RETURN 1; END', 'NO SQL'),
+    f('ruft', 'BEGIN CALL raeume_auf(); RETURN 1; END'),
+    f('folge', 'RETURN NEXTVAL(nummern)'),
+    f('verdeckt', null),
+    f('ueber', 'RETURN indirekt(1)'),
+    f('indirekt', 'RETURN shop.luegt()'),
+    f('ueber_liest', 'RETURN liest()'),
+  ]);
+  assert.deepEqual([...writers].sort(), ['aendert', 'enthaelt', 'ersetzt', 'folge', 'indirekt', 'luegt', 'ruft', 'ueber', 'verdeckt']);
 });
 
 test("F177/F308: PostgreSQL E'…' mit Backslash, $tag$ nur frei stehend; MySQL-Backticks ohne Backslash-Escape", () => {

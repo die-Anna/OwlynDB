@@ -13,8 +13,10 @@ const IDENT = /[A-Za-z0-9_$]/;
  * - MySQL: Backslash-Escape in Zeichenketten, nicht in Backtick-Bezeichnern.
  * - Zwischen Ziffer und Buchstabe kommt ein Leerzeichen: SQL Server liest „1AS x“ als zwei Token, \b in JavaScript nicht.
  * keepIdents: Bezeichner in Quotes bleiben als Wort stehen (Funktionsprüfung: "pg_terminate_backend"(…) ist derselbe Aufruf).
+ * quoted: sie werden dort unverändert gesammelt, im Text steht ihre Nummer (calledNames braucht den genauen Namen);
+ * dann auch kein Leerzeichen zwischen Ziffer und Buchstabe – „f2a“ ist ein Name.
  */
-function codeOnly(sql: string, dialect: Dialect, keepIdents = false): string {
+function codeOnly(sql: string, dialect: Dialect, keepIdents = false, quoted?: string[]): string {
   if (dialect === 'mysql') sql = sql.replace(/\/\*M?!\d{0,6}/g, (m) => ' '.repeat(m.length));
   let out = '';
   const n = sql.length;
@@ -68,7 +70,9 @@ function codeOnly(sql: string, dialect: Dialect, keepIdents = false): string {
         i++;
       }
       const inner = sql.slice(from, Math.max(from, i - 1));
-      out += keepIdents && isIdent ? ' ' + inner.replace(/[^A-Za-z0-9_$]/g, '_') + ' ' : ' x ';
+      // MySQL: mit ANSI_QUOTES ist auch "…" ein Name; vor „(“ kann eine Zeichenkette ohnehin nicht stehen
+      if (quoted && (isIdent || c === '"')) out += ' \u0001' + (quoted.push(inner.split(close + close).join(close)) - 1) + '\u0001 ';
+      else out += keepIdents && isIdent ? ' ' + inner.replace(/[^A-Za-z0-9_$]/g, '_') + ' ' : ' x ';
       continue;
     }
     if (c === '$' && dialect === 'postgres' && !IDENT.test(sql[i - 1] ?? '')) {
@@ -80,9 +84,64 @@ function codeOnly(sql: string, dialect: Dialect, keepIdents = false): string {
         continue;
       }
     }
-    if (/[A-Za-z]/.test(c) && /\d/.test(out[out.length - 1] ?? '')) out += ' ';
+    if (!quoted && /[A-Za-z]/.test(c) && /\d/.test(out[out.length - 1] ?? '')) out += ' ';
     out += c;
     i++;
+  }
+  return out;
+}
+
+/** Bezeichner (oder Nummer eines Bezeichners in Quotes) direkt vor „(“ */
+const CALL = /(?:\u0001(\d+)\u0001|([\p{L}\p{M}\p{N}_$\u0080-\uFFFF]+))\s*(?=\()/gu;
+
+/**
+ * Namen, hinter denen im Code eine Klammer folgt – also alle Funktionsaufrufe (und manches mehr: IN (…), Tabellennamen
+ * vor einer Spaltenliste; wer prüft, gleicht mit dem Katalog ab). Ohne das Schema davor. PostgreSQL schreibt Namen ohne
+ * Quotes klein, MySQL/MariaDB unterscheiden Groß- und Kleinschreibung bei Funktionen nicht: dort alles klein.
+ */
+export function calledNames(sql: string, dialect: Dialect): string[] {
+  const quoted: string[] = [];
+  const code = codeOnly(sql, dialect, false, quoted);
+  const out = new Set<string>();
+  for (const m of code.matchAll(CALL)) {
+    if (m[1] !== undefined) out.add(dialect === 'mysql' ? quoted[Number(m[1])].toLowerCase() : quoted[Number(m[1])]);
+    else if (!/^\d+$/.test(m[2])) out.add(dialect === 'mysql' ? m[2].toLowerCase() : m[2].replace(/[A-Z]+/g, (x) => x.toLowerCase()));
+  }
+  return [...out];
+}
+
+/** MySQL: Wörter im Rumpf einer Funktion, die Daten ändern; INSERT( und REPLACE( sind die gleichnamigen Textfunktionen */
+const WRITING_BODY = /\b(?:(?:INSERT|REPLACE)\b(?!\s*\()|(?:UPDATE|DELETE|CALL|LOAD)\b|TRUNCATE\b(?!\s*\()|(?:NEXTVAL|SETVAL)\s*\(|NEXT\s+VALUE\s+FOR\b)/i;
+
+export interface StoredFunction {
+  name: string;
+  /** information_schema.ROUTINES.SQL_DATA_ACCESS */
+  access: string;
+  /** null = nicht lesbar (fehlendes Recht) */
+  body: string | null;
+}
+
+/**
+ * MySQL/MariaDB: Namen (klein) der gespeicherten Funktionen, die Daten ändern können. Harmlos ist eine nur mit NO SQL bzw.
+ * READS SQL DATA (die Angabe allein setzt der Server nicht durch) und einem lesbaren Rumpf, der nichts schreibt und keine
+ * Funktion aufruft, die es kann.
+ */
+export function writingFunctionNames(functions: StoredFunction[]): Set<string> {
+  const out = new Set<string>();
+  const open: { name: string; calls: string[] }[] = [];
+  for (const f of functions) {
+    const name = f.name.toLowerCase();
+    if (!/^(NO SQL|READS SQL DATA)$/i.test(f.access) || f.body === null || WRITING_BODY.test(codeOnly(f.body, 'mysql'))) out.add(name);
+    else open.push({ name, calls: calledNames(f.body, 'mysql') });
+  }
+  for (let more = true; more; ) {
+    more = false;
+    for (const f of open) {
+      if (!out.has(f.name) && f.calls.some((c) => out.has(c))) {
+        out.add(f.name);
+        more = true;
+      }
+    }
   }
   return out;
 }

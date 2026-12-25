@@ -764,6 +764,8 @@ export interface StatementOutcome {
   /** Anzahl Ergebnismengen dieser Anweisung */
   resultSets: number;
   rowsAffected?: number;
+  /** SQL Server: ein Batch mit mehreren Zählern (ohne die der Ergebnismengen); rowsAffected fehlt dann */
+  rowCounts?: number[];
   error?: string;
   /** Stellen des Fehlers in sql (Anfang, Ende exklusiv) für die Markierung im Editor; fehlt = ganze Anweisung */
   errorRanges?: [number, number][];

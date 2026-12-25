@@ -115,6 +115,8 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
   MySQL versteht `DELIMITER`, SQL Server `GO`. Bei SQL Server schickt `F5` (auch mit Markierung) wie SSMS ganze Batches bis zum
   nächsten `GO`; `Strg+Enter` schickt nur die einzelne Anweisung, die dann Variablen anderer Anweisungen nicht kennt. Schlägt im Batch
   eine Anweisung fehl, führt der Server die übrigen oft trotzdem aus; gelieferte Ergebnisse und alle Meldungen werden angezeigt.
+  Zählt der Server in einem Batch mehrfach, stehen die Zahlen betroffener Zeilen einzeln in seiner Reihenfolge da (Trigger ohne
+  `SET NOCOUNT ON` zählen mit). Zuweisungen an Variablen zählt SQL Server als eine Zeile; mit `SET NOCOUNT ON` kommen keine Zahlen.
   SQL Server: `datetime2`, `time` und `datetimeoffset` erscheinen mit allen Nachkommastellen (`datetimeoffset` als UTC mit `+00:00`),
   `real` in kurzer Schreibweise; `decimal`/`numeric` über 15 Stellen liefert der Treiber in freien Abfragen gerundet (Hinweis in den
   Meldungen) – die Tabellenansicht, der Export einer Tabelle, Dump und Kopie lesen sie exakt. `FOR JSON`/`FOR XML` kommt als ein

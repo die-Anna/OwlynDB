@@ -3,6 +3,7 @@ import type * as Monaco from 'monaco-editor';
 import type { Cell, CompletionInfo, QueryPlan, QueryRun, StatementOutcome } from '../../../../shared/api-types';
 import { isConsoleRequest } from '../../../../shared/es-console';
 import { executeWarnings, pickStatements, type Picked } from '../../../../shared/query-pick';
+import { rowCountsText } from '../../../../shared/row-counts';
 import { rerunBlocker } from '../../../../shared/sql-guard';
 import { api, message } from '../core/api';
 import { AppState, QueryTab } from '../core/state';
@@ -116,7 +117,11 @@ export class QueryView {
       const n = fmt.format(set.rows.length);
       parts.push(set.totalRows !== undefined ? `${n} von ${fmt.format(set.totalRows)} Zeilen` : `${n} Zeilen${set.truncated ? ' (abgeschnitten)' : ''}`);
     }
-    if (affected) parts.push(`${fmt.format(affected)} betroffen`);
+    if (r.statements.some((s) => s.rowCounts)) {
+      // mehrere Zähler nicht zusammenzählen
+      const counts = r.statements.flatMap((s) => s.rowCounts ?? (s.rowsAffected === undefined ? [] : [s.rowsAffected]));
+      parts.push(rowCountsText(counts, (x) => fmt.format(x)));
+    } else if (affected) parts.push(`${fmt.format(affected)} betroffen`);
     parts.push(`${fmt.format(r.durationMs)} ms`);
     if (r.cancelled) parts.push('abgebrochen');
     return parts.join(' · ');
@@ -539,6 +544,18 @@ export class QueryView {
 
   protected fmtNum(n: number) {
     return fmt.format(n);
+  }
+
+  /** SQL Server: Zähler, die neben „ok“ oder den Ergebnismengen stehen; leer = die übliche Anzeige */
+  protected countNote(s: StatementOutcome): string {
+    if (s.rowCounts) return rowCountsText(s.rowCounts, (n) => fmt.format(n));
+    if (this.dialect() !== 'mssql' || !s.resultSets || s.rowsAffected === undefined) return '';
+    return `${fmt.format(s.rowsAffected)} Zeilen betroffen`;
+  }
+
+  protected countHint(s: StatementOutcome): string {
+    if (this.dialect() !== 'mssql' || (!s.rowCounts && s.rowsAffected === undefined)) return '';
+    return 'Zuweisungen an Variablen zählt SQL Server als eine Zeile; mit SET NOCOUNT ON kommen keine Zahlen.';
   }
 
   protected setMaxRows(v: string) {

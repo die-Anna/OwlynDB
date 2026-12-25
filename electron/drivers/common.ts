@@ -338,6 +338,7 @@ export interface CopyTarget {
 export interface ExecResult {
   sets: { columns: ResultColumn[]; rows: Cell[][]; truncated: boolean; totalRows?: number; binaryCut?: boolean; textCut?: boolean }[];
   rowsAffected?: number;
+  rowCounts?: number[];
 }
 
 /**
@@ -678,6 +679,7 @@ export abstract class BaseSession implements Session {
             durationMs,
             resultSets: r.sets.length,
             rowsAffected: r.rowsAffected,
+            ...(r.rowCounts ? { rowCounts: r.rowCounts } : {}),
             ...(database ? { database } : {}),
           });
         } catch (e) {

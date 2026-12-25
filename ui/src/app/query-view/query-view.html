@@ -129,7 +129,7 @@
             <div class="msg" [class.err]="!!s.error">
               <span class="state">{{ s.error ? '✗' : '✓' }}</span>
               <div class="body">
-                <div>
+                <div [title]="countHint(s)">
                   Anweisung {{ s.statementIndex + 1 }}
                   @if (stmtLines().get(s.statementIndex); as line) {
                     <span class="dim">(Zeile {{ line }})</span>
@@ -139,6 +139,11 @@
                     <b>Fehler</b>
                   } @else if (s.resultSets) {
                     {{ s.resultSets }} Ergebnis{{ s.resultSets === 1 ? '' : 'se' }}
+                    @if (countNote(s); as note) {
+                      · {{ note }}
+                    }
+                  } @else if (countNote(s); as note) {
+                    {{ note }}
                   } @else if (s.rowsAffected !== undefined) {
                     {{ fmtNum(s.rowsAffected) }} Zeilen betroffen
                   } @else {

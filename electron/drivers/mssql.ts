@@ -21,6 +21,7 @@ import type {
   StatementPlan,
   ServerSession,
 } from '../../shared/api-types';
+import { RowCounter } from '../../shared/row-counts';
 import { readOnlyViolation, stoppableResults } from '../../shared/sql-guard';
 import { mssqlPlans } from '../plan';
 import {
@@ -1166,7 +1167,7 @@ class MssqlSession extends BaseSession {
   private async streamBatch(
     text: string,
     on: { set(meta: MssqlColumn[]): void | Promise<void>; row(row: unknown[]): void | 'stop' | Promise<void> },
-  ): Promise<{ rowsAffected: number[]; stopped: boolean }> {
+  ): Promise<{ rowsAffected: number[]; counts: number[]; stopped: boolean }> {
     const batch = await this.guarded(text);
     const req = this.pool.request();
     req.arrayRowMode = true;
@@ -1179,6 +1180,7 @@ class MssqlSession extends BaseSession {
       return await new Promise((resolve, reject) => {
         const errors: unknown[] = [];
         const rowsAffected: number[] = [];
+        const counter = new RowCounter();
         let stopped = false;
         let waiting = 0;
         const handle = (r: void | 'stop' | Promise<void>) => {
@@ -1200,14 +1202,19 @@ class MssqlSession extends BaseSession {
           }
         };
         req.on('recordset', (cols: MssqlColumn[]) => {
+          counter.resultSet(cols.map((c) => c.name));
           if (!stopped) handle(on.set(cols));
         });
         req.on('row', (row: unknown) => {
+          counter.row();
           if (stopped || handlerError !== undefined) return;
           // FOR JSON/FOR XML: die zusammengesetzte Zeile kommt als Objekt statt als Array
           handle(on.row(Array.isArray(row) ? row : Object.values(row as object)));
         });
-        req.on('rowsaffected', (n: number) => rowsAffected.push(n));
+        req.on('rowsaffected', (n: number) => {
+          rowsAffected.push(n);
+          counter.count(n);
+        });
         req.on('error', (e: unknown) => {
           // der eigene Abbruch nach max. Zeilen ist kein Fehler
           if (stopped && (e as { code?: string }).code === 'ECANCEL') return;
@@ -1215,7 +1222,7 @@ class MssqlSession extends BaseSession {
         });
         req.on('done', () => {
           const last = errors.at(-1);
-          if (last === undefined) return resolve({ rowsAffected, stopped });
+          if (last === undefined) return resolve({ rowsAffected, counts: counter.counts, stopped });
           if ((last as { number?: number }).number === LOST_NUMBER || errors.some((e) => (e as { number?: number }).number === LOST_NUMBER)) {
             this.broken = true;
             return reject(new Error(LOST_TEXT));
@@ -1229,7 +1236,7 @@ class MssqlSession extends BaseSession {
       }).then(
         (r) => {
           if (handlerError !== undefined) throw handlerError;
-          return r as { rowsAffected: number[]; stopped: boolean };
+          return r as { rowsAffected: number[]; counts: number[]; stopped: boolean };
         },
         (e: unknown) => {
           throw handlerError ?? e;
@@ -1268,8 +1275,9 @@ class MssqlSession extends BaseSession {
       throw batchError(e, sets);
     });
     const out: ExecResult = { sets: sets.map((s, i) => s.result(res.stopped && i === sets.length - 1 ? maxRows + 1 : undefined)) };
-    // rowsAffected zählt auch gelesene Zeilen mit; nur ohne Ergebnismenge aussagekräftig
-    if (!out.sets.length) out.rowsAffected = res.rowsAffected.reduce((a, b) => a + b, 0);
+    // eine Summe über mehrere Anweisungen wäre falsch (Zuweisungen und Trigger zählen mit)
+    if (res.counts.length === 1) out.rowsAffected = res.counts[0];
+    else if (res.counts.length > 1) out.rowCounts = res.counts;
     return out;
   }
 

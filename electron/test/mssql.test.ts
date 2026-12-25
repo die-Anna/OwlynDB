@@ -363,6 +363,33 @@ async function main() {
     }
   });
 
+  // Review 25.12.2026, #72
+  await step('Zähler je Anweisung statt einer Summe, ohne die der Ergebnismengen', async () => {
+    const { sessionId } = await m.openSession(id, db);
+    const out = async (sql: string) => {
+      const r = await m.runQuery(sessionId, [{ sql, offset: 0 }], 10);
+      assert.equal(r.statements[0].error, undefined, sql);
+      const s = r.statements[0];
+      return [s.resultSets, s.rowsAffected, s.rowCounts];
+    };
+    const none = 'DELETE FROM kunden WHERE id < 0';
+    try {
+      assert.deepEqual(await out(`DECLARE @x int = 1; ${none}`), [0, undefined, [1, 0]]);
+      assert.deepEqual(await out(`DECLARE @x int = 1; SELECT @x = id FROM kunden; ${none}`), [0, undefined, [1, 3, 0]]);
+      assert.equal((await m.listHistory({}))[0].info, 'Betroffene Zeilen je Anweisung: 1, 3, 0');
+      assert.deepEqual(await out(none), [0, 0, undefined]);
+      assert.deepEqual(await out(`SELECT id FROM kunden; ${none}`), [1, 0, undefined]);
+      assert.equal((await m.listHistory({}))[0].info, '3 Zeilen · 0 Zeilen betroffen');
+      assert.deepEqual(await out('SELECT id FROM kunden; SELECT id FROM kunden WHERE id < 0'), [2, undefined, undefined]);
+      assert.deepEqual(await out(`UPDATE kunden SET id = id OUTPUT inserted.id; ${none}`), [1, 0, undefined]);
+      assert.deepEqual(await out(`SELECT id FROM kunden FOR JSON PATH; ${none}`), [1, 0, undefined]);
+      assert.deepEqual(await out(`SET NOCOUNT ON; ${none}`), [0, undefined, undefined]);
+      assert.deepEqual(await out(`SET NOCOUNT ON; SELECT 1 AS a; SET NOCOUNT OFF; ${none}`), [1, 0, undefined]);
+    } finally {
+      await m.closeSession(sessionId);
+    }
+  });
+
   await step('Nur lesen: Schreibversuch hinter „;“ im Batch – nichts läuft', async () => {
     const ro = (await store.save({ ...input, name: 'nur lesen', options: { ...input.options, readOnly: true } })).id;
     const { sessionId } = await m.openSession(ro, db);

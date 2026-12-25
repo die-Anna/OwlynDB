@@ -38,6 +38,7 @@ import type {
   TableDataRequest,
   ThemeMode,
 } from '../shared/api-types';
+import { rowCountsText } from '../shared/row-counts';
 import { rerunBlocker } from '../shared/sql-guard';
 import { quoteIdent } from '../shared/sql-util';
 import type { ConnectionStore } from './connection-store';
@@ -652,7 +653,8 @@ export class Manager implements DbvApi {
   private async record(sessionId: string, database: string | undefined, r: QueryRun) {
     const connectionId = this.sessions.get(sessionId)?.connectionId;
     if (!connectionId || !r.statements.length) return;
-    const connection = (await this.store.get(connectionId).catch(() => undefined))?.name ?? '';
+    const config = await this.store.get(connectionId).catch(() => undefined);
+    const connection = config?.name ?? '';
     const at = new Date().toISOString();
     const base = { at, connectionId, connection, database };
     if (r.statements.length > 20) {
@@ -673,13 +675,15 @@ export class Manager implements DbvApi {
       r.statements.map((s) => {
         const sets = r.results.filter((x) => x.statementIndex === s.statementIndex);
         const rows = sets.reduce((n, x) => n + x.rows.length, 0);
-        const info = s.error
-          ? undefined
-          : sets.length
-            ? `${rows}${sets.some((x) => x.truncated) ? '+' : ''} Zeile${rows === 1 ? '' : 'n'}`
-            : s.rowsAffected !== undefined
-              ? `${s.rowsAffected} Zeile${s.rowsAffected === 1 ? '' : 'n'} betroffen`
-              : undefined;
+        const read = sets.length ? `${rows}${sets.some((x) => x.truncated) ? '+' : ''} Zeile${rows === 1 ? '' : 'n'}` : undefined;
+        const affected = s.rowCounts
+          ? rowCountsText(s.rowCounts)
+          : s.rowsAffected !== undefined
+            ? `${s.rowsAffected} Zeile${s.rowsAffected === 1 ? '' : 'n'} betroffen`
+            : undefined;
+        // MySQL und PostgreSQL: neben Ergebnismengen steht wie bisher nur die Zeilenzahl
+        const both = config?.dialect === 'mssql' && read && affected ? `${read} · ${affected}` : undefined;
+        const info = s.error ? undefined : (both ?? read ?? affected);
         return { ...base, sql: s.sql, durationMs: s.durationMs, ok: !s.error, error: s.error, info };
       }),
     );

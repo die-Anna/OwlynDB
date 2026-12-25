@@ -1,4 +1,5 @@
-/* Schema-Vergleich: Unterschiede erkennen, Abgleich-Skript ausführen, danach muss alles gleich sein.
+/* Schema-Vergleich: Unterschiede erkennen, Abgleich-Skript ausführen, danach muss alles gleich sein. SQL Server auch mit
+   einem Schema ungleich dbo, dessen Views, Routinen und Trigger ohne Schema im Text gespeichert sind.
    Vorher: npm run testdb:up. Aufruf: npm run test:compare */
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -411,6 +412,99 @@ async function main() {
         assert.equal(await rows('SELECT public.f_anzahl()'), '3');
         // die Katalogabfragen haben den search_path nicht verstellt
         assert.equal(await rows('SHOW search_path'), '"$user", public');
+      });
+    }
+
+    if (dialect === 'mssql') {
+      // Quelle im Schema werk, angelegt von einem Benutzer mit diesem Standardschema: die Texte stehen ohne Schema in
+      // sys.sql_modules, v_neu nach sp_rename noch als v_alt. Ausgeführt wird das Skript mit Standardschema dbo.
+      const [w1, w2] = ['cmp_werk_src', 'cmp_werk_dst'];
+      const dropDb = (db: string) => `IF DB_ID('${db}') IS NOT NULL BEGIN ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]; END`;
+      const value = async (db: string, sql: string) => {
+        const { sessionId } = await m.openSession(c.id, db);
+        try {
+          const r = await m.runQuery(sessionId, [{ sql, offset: 0 }], 100);
+          if (r.statements[0]?.error) throw new Error(`${sql.slice(0, 120)}: ${r.statements[0].error}`);
+          return r.results[0]?.rows.map((x) => String(x[0])) ?? [];
+        } finally {
+          await m.closeSession(sessionId);
+        }
+      };
+      /** Views, Routinen und Trigger als „schema.name“, Trigger mit „ @ schema.tabelle“ */
+      const objects = (db: string) =>
+        value(
+          db,
+          `SELECT s.name + '.' + o.name + ISNULL(' @ ' + ps.name + '.' + p.name, '') FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
+             LEFT JOIN sys.objects p ON p.object_id = o.parent_object_id LEFT JOIN sys.schemas ps ON ps.schema_id = p.schema_id
+            WHERE o.is_ms_shipped = 0 AND o.type IN ('V', 'P', 'FN', 'TR') ORDER BY 1`,
+        );
+      const asOwner = (sqls: string[]) => `EXECUTE AS USER = 'cmp_werk'; ${sqls.map((s) => `EXEC(N'${s.replace(/'/g, "''")}');`).join(' ')} REVERT;`;
+      const apply = async (target: string) => {
+        const req2 = { source: { connectionId: c.id, database: w1, schema: 'werk' }, target: { connectionId: c.id, database: w2, schema: target } };
+        const r = await m.compareSchemas(req2);
+        assert.ok(r.items.every((i) => i.status === 'onlySource'), r.items.map(label).join(', '));
+        assert.deepEqual(r.warnings, []);
+        const script = compareScript('mssql', r.items, true);
+        const { sessionId } = await m.openSession(c.id, w2);
+        try {
+          const rr = await m.runQuery(sessionId, splitSql(script, 'mssql').map((x) => ({ sql: x.sql, offset: x.start })), 10);
+          const bad = rr.statements.find((x) => x.error);
+          assert.ok(!bad, `${bad?.sql}\n→ ${bad?.error}`);
+        } finally {
+          await m.closeSession(sessionId);
+        }
+        const again = await m.compareSchemas(req2);
+        assert.deepEqual(again.items.map((i) => `${label(i)}: ${i.details.join('; ')}`), []);
+        return script;
+      };
+
+      await step('Schema ungleich dbo, Texte ohne Schema, View per sp_rename umbenannt: Quelle anlegen', async () => {
+        await run(t.admin, [dropDb(w1), dropDb(w2), `CREATE DATABASE [${w1}]`, `CREATE DATABASE [${w2}]`]);
+        await run(w1, [
+          'CREATE SCHEMA werk',
+          'CREATE USER cmp_werk WITHOUT LOGIN WITH DEFAULT_SCHEMA = werk',
+          'ALTER ROLE db_owner ADD MEMBER cmp_werk',
+          asOwner([
+            'CREATE TABLE zulage (id int PRIMARY KEY, betrag decimal(9,2) NOT NULL)',
+            'CREATE TABLE protokoll (id int IDENTITY PRIMARY KEY, hinweis varchar(40) NOT NULL)',
+            'CREATE VIEW v_zulage AS SELECT id, betrag FROM zulage',
+            'CREATE VIEW v_alt AS SELECT id FROM zulage',
+            'CREATE FUNCTION f_anzahl() RETURNS int AS BEGIN RETURN (SELECT COUNT(*) FROM zulage) END',
+            'CREATE PROCEDURE p_zaehl AS SELECT COUNT(*) AS n FROM protokoll',
+            // Verweis mit Schema im Rumpf: wandert bei anderem Ziel-Schema mit
+            'CREATE PROCEDURE p_voll AS SELECT COUNT(*) AS n FROM werk.zulage',
+            "CREATE TRIGGER tr_zulage ON zulage AFTER INSERT AS INSERT INTO protokoll (hinweis) SELECT 'neu' FROM inserted",
+          ]),
+          "EXEC sp_rename 'werk.v_alt', 'v_neu'",
+        ]);
+        await run(w2, ['CREATE SCHEMA werk', 'CREATE SCHEMA lager']);
+        assert.deepEqual(await objects(w1), ['werk.f_anzahl', 'werk.p_voll', 'werk.p_zaehl', 'werk.tr_zulage @ werk.zulage', 'werk.v_neu', 'werk.v_zulage']);
+        const ref = (name: string) => ({ connectionId: c.id, database: w1, schema: 'werk', name, kind: 'view' as const });
+        assert.equal(await m.getDdl(ref('v_zulage')), 'CREATE VIEW v_zulage AS SELECT id, betrag FROM zulage', 'ohne Schema gespeichert');
+        assert.equal(await m.getDdl(ref('v_neu')), 'CREATE VIEW v_alt AS SELECT id FROM zulage', 'mit dem alten Namen gespeichert');
+        assert.deepEqual(await value(w2, 'SELECT SCHEMA_NAME()'), ['dbo'], 'das Skript läuft mit Standardschema dbo');
+      });
+
+      await step('Skript mit Standardschema dbo ausführen: alles im Schema werk, Trigger an werk.zulage, View unter dem neuen Namen', async () => {
+        const script = await apply('werk');
+        assert.match(script, /^CREATE OR ALTER VIEW \[werk\]\.\[v_neu\] AS SELECT id FROM zulage$/m);
+        assert.match(script, /^CREATE OR ALTER TRIGGER \[werk\]\.\[tr_zulage\] ON \[werk\]\.\[zulage\] AFTER INSERT /m);
+        assert.ok(!/^CREATE OR ALTER (VIEW|FUNCTION|PROCEDURE|TRIGGER) (?!\[werk\]\.\[)/m.test(script), script);
+        assert.deepEqual(await objects(w2), ['werk.f_anzahl', 'werk.p_voll', 'werk.p_zaehl', 'werk.tr_zulage @ werk.zulage', 'werk.v_neu', 'werk.v_zulage']);
+        // die Rümpfe ohne Schema finden ihre Tabellen im Schema des Objekts
+        await run(w2, ['INSERT INTO werk.zulage VALUES (1, 5)']);
+        assert.deepEqual(await value(w2, 'EXEC werk.p_zaehl'), ['1'], 'Trigger schreibt ins Protokoll');
+        assert.deepEqual(await value(w2, 'SELECT werk.f_anzahl()'), ['1']);
+        assert.deepEqual(await value(w2, 'SELECT COUNT(*) FROM werk.v_neu'), ['1']);
+      });
+
+      await step('anderes Ziel-Schema: Kopf und Verweise im Rumpf aufs Ziel-Schema', async () => {
+        const script = await apply('lager');
+        assert.match(script, /^CREATE OR ALTER PROCEDURE \[lager\]\.\[p_voll\] AS SELECT COUNT\(\*\) AS n FROM \[lager\]\.zulage$/m);
+        assert.ok(!/werk/.test(script), script);
+        assert.deepEqual((await objects(w2)).filter((o) => o.startsWith('lager.')), ['lager.f_anzahl', 'lager.p_voll', 'lager.p_zaehl', 'lager.tr_zulage @ lager.zulage', 'lager.v_neu', 'lager.v_zulage']);
+        assert.deepEqual(await value(w2, 'EXEC lager.p_voll'), ['0'], 'zählt lager.zulage, nicht werk.zulage');
+        await run(t.admin, [dropDb(w1), dropDb(w2)]);
       });
     }
 

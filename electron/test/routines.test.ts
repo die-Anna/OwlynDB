@@ -142,8 +142,9 @@ async function main() {
         // Schema nur, wenn es nicht im Suchpfad liegt
         assert.match(trg, /-- DROP TRIGGER IF EXISTS rt_trg ON public\.rt_ziel;\nCREATE TRIGGER rt_trg AFTER INSERT ON (public\.)?rt_ziel/);
       } else {
-        assert.match(proc, /^CREATE OR ALTER PROCEDURE dbo\.rt_proc[\s\S]*\nGO\n$/);
-        assert.match(trg, /^CREATE OR ALTER TRIGGER dbo\.rt_trg/);
+        // Schema und Name aus dem Katalog, bei Triggern auch die Tabelle
+        assert.match(proc, /^CREATE OR ALTER PROCEDURE \[dbo\]\.\[rt_proc\] @a int AS[\s\S]*\nGO\n$/);
+        assert.match(trg, /^CREATE OR ALTER TRIGGER \[dbo\]\.\[rt_trg\] ON \[dbo\]\.\[rt_ziel\] AFTER INSERT/);
       }
     });
 

@@ -1,7 +1,7 @@
 /* SQL-Server-Treiber gegen den Test-Container: Genauigkeit (decimal, datetime2, datetimeoffset, real), Systemversionierung
    (History-Tabelle, versteckte Periodenspalten), Schemas nur mit Routinen, indizierte und verschlüsselte Views, Trigger-Zähler
    beim Speichern, Aliastypen in der Suche, FOR JSON-Hinweis, Plan für CREATE PROCEDURE, Export-Abbruch, Dump eines Schemas
-   ungleich dbo (Views, Routinen, Trigger ohne Schema im Text) für einen Benutzer mit Standardschema dbo.
+   ungleich dbo (Views, Routinen, Trigger ohne Schema im Text) für einen Benutzer mit Standardschema dbo, Editor-Skript dazu.
    Vorher: npm run testdb:up. Aufruf: npm run test:mssql */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -145,6 +145,22 @@ async function schemaDump(sa: string) {
     await run(sa, y, ["CREATE PROCEDURE werk.p_dyn AS EXEC('SELECT COUNT(*) AS n FROM zulage')", `CREATE USER [${login}] FOR LOGIN [${login}] WITH DEFAULT_SCHEMA = werk`, `ALTER ROLE db_owner ADD MEMBER [${login}]`]);
     await assert.rejects(run(sa, y, ['EXEC werk.p_dyn']), /zulage/, 'Standardschema dbo: zulage nicht gefunden');
     assert.equal(Number(await scalar(owner, y, 'EXEC werk.p_dyn')), 2, 'Standardschema werk: gefunden');
+  });
+
+  await step('Editor-Skript mit Standardschema dbo ausführen (F5): ändert die Routine im Schema werk, legt nichts in dbo an', async () => {
+    const base = { connectionId: sa, database: x, schema: 'werk' };
+    const proc = await m.getRoutineDdl({ ...base, name: 'p_zaehl', kind: 'procedure' });
+    const trg = await m.getRoutineDdl({ ...base, name: 'tr_zulage', kind: 'trigger', table: 'zulage' });
+    assert.equal(proc, 'CREATE OR ALTER PROCEDURE [werk].[p_zaehl] AS SELECT COUNT(*) AS n FROM protokoll\nGO\n');
+    assert.match(trg, /^CREATE OR ALTER TRIGGER \/\* Protokoll \*\/ \[werk\]\.\[tr_zulage\] ON \[werk\]\.\[zulage\] AFTER INSERT AS INSERT INTO protokoll /);
+    // geändert ausführen (ohne GO: run schickt einen Batch)
+    const batch = (s: string) => s.replace(/\nGO\n$/, '');
+    await run(sa, x, [batch(proc).replace('COUNT(*)', 'COUNT(*) + 100'), batch(trg).replace("'neu'", "'neu2'")]);
+    assert.deepEqual(await names(x, "o.type IN ('P', 'FN', 'TR') AND s.name <> 'werk'"), [], 'keine zweite Routine in dbo');
+    assert.equal(Number(await scalar(sa, x, "SELECT COUNT(*) FROM sys.triggers WHERE parent_id = OBJECT_ID('werk.zulage')")), 1);
+    await run(sa, x, ['INSERT INTO werk.zulage VALUES (9, 1)']);
+    assert.equal(Number(await scalar(sa, x, 'EXEC werk.p_zaehl')), 103, 'geänderte Prozedur: zwei Zeilen aus der Anlage, eine vom Trigger, plus 100');
+    assert.equal(await scalar(sa, x, 'SELECT TOP 1 hinweis FROM werk.protokoll ORDER BY id DESC'), 'neu2', 'geänderter Trigger');
   });
 
   await step('aufräumen', async () => {

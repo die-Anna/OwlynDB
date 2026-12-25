@@ -2,7 +2,7 @@ import type { CheckInfo, ColumnInfo, CompareItem, CompareResult, Dialect, Foreig
 import { commentOut, commentText, quoteIdent } from '../shared/sql-util';
 import type { MetaDriver, SchemaNames } from './drivers/common';
 import { columnSql, createTableSql, orderByRefs, orderByUse, sameDialectDefault } from './dump';
-import { createOrAlter, dumpScript, editorScript } from './routines';
+import { createOrAlter, dumpScript, mssqlHead } from './routines';
 
 export interface CompareSideDriver {
   driver: MetaDriver;
@@ -573,6 +573,23 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
     return { kind: 'table', name, status: 'different', details, script };
   }
 
+  /**
+   * SQL Server, Definition fürs Ziel. Gespeichert ist der Text der letzten Anweisung: auch ein ALTER, oft ohne Schema im Kopf
+   * (dann entschiede das Standardschema dessen, der das Skript ausführt, wo das Objekt landet – und ein Trigger fände seine
+   * Tabelle nicht, Msg 1088), nach sp_rename bzw. ALTER SCHEMA … TRANSFER mit dem alten Namen. Deshalb: Verweise aufs
+   * Quell-Schema (auch im Rumpf) aufs Ziel-Schema, dann Ziel-Schema und Name aus dem Katalog in den Kopf, bei Triggern auch
+   * vor die Tabelle.
+   */
+  const mssqlTarget = (what: string, ddl: string, name: string, table?: string): string => {
+    const head = mssqlHead(rewriteRefs('mssql', ddl, src.schema, dst.schema), dst.schema, name, table);
+    if (head !== null) return head;
+    warnings.push(`${what}: Kopf der Definition nicht erkannt – Schema und Name stehen im Skript wie gespeichert, bitte prüfen.`);
+    return rewriteRefs('mssql', rewriteHead('mssql', createOrAlter(ddl), src.schema, dst.schema), src.schema, dst.schema);
+  };
+  /** SQL Server, zum Vergleichen: Kopf auf beiden Seiten gleich geschrieben (wie er gespeichert ist, sagt nichts über den Inhalt) */
+  const mssqlText = (ddl: string, side: CompareSideDriver, name: string, table?: string) =>
+    withoutSchema('mssql', mssqlHead(ddl, side.schema, name, table) ?? ddl, side.schema);
+
   // --- Views ----------------------------------------------------------------------------------------
   const viewsOf = (list: typeof srcObjs) => new Map(list.filter((o) => o.kind === 'view').map((o) => [key(o.name), o.name]));
   const sv = viewsOf(srcObjs);
@@ -584,9 +601,10 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
   };
   const dstView = (name: string) => dst.driver.getDdl(dst.database, dst.schema, name, 'view', true);
   /** View-Text ohne Merkmale der jeweiligen Seite (MySQL: DEFINER und Datenbankname; PostgreSQL und SQL Server: Schema) */
-  const viewText = (ddl: string, side: CompareSideDriver) => {
+  const viewText = (ddl: string, side: CompareSideDriver, name: string) => {
     let s = ddl.trim().replace(/;\s*$/, '');
     if (dialect === 'mysql') s = s.replace(/\s+DEFINER\s*=\s*\S+@\S+/i, '').replace(new RegExp('`' + escape(side.database) + '`\\.', 'g'), '');
+    else if (dialect === 'mssql') s = mssqlText(s, side, name);
     else s = dialect === 'postgres' ? plain(s) : withoutSchema(dialect, s, side.schema);
     return s;
   };
@@ -607,8 +625,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       s = s.replace(/^CREATE\s+(OR\s+REPLACE\s+)?VIEW\s+\S+/i, `CREATE OR REPLACE VIEW ${full(name)}`);
       if (targetMat) return [end(`DROP MATERIALIZED VIEW IF EXISTS ${full(name)}`), end(s)];
     } else {
-      // gespeichert ist der Text der letzten Anweisung (auch ALTER VIEW): Kopf vereinheitlichen, Kopf und Rumpf aufs Ziel-Schema
-      s = rewriteRefs('mssql', rewriteHead('mssql', createOrAlter(s), src.schema, dst.schema), src.schema, dst.schema);
+      s = mssqlTarget(`View ${name}`, s, name);
     }
     return [end(s)];
   };
@@ -626,7 +643,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
       viewItems.push({ kind: 'view', name: d, status: 'onlyTarget', details: ['nur im Ziel'], script: { drop: [end(`DROP ${isMat(ddl) ? 'MATERIALIZED ' : ''}VIEW ${full(d)}`)] }, ddl });
     } else {
       const [a, b] = await Promise.all([srcView(s!), dstView(d!)]);
-      if (norm(viewText(a, src)) === norm(viewText(b, dst))) same++;
+      if (norm(viewText(a, src, s!)) === norm(viewText(b, dst, s!))) same++;
       else {
         const kinds = isMat(a) !== isMat(b) ? [`${isMat(b) ? 'materialisiert' : 'gewöhnlich'} → ${isMat(a) ? 'materialisiert' : 'gewöhnlich'}`] : [];
         viewItems.push({ kind: 'view', name: d!, status: 'different', details: ['Definition unterschiedlich', ...kinds], script: { views: viewScript(a, d!, isMat(b)) }, ddl: a });
@@ -648,8 +665,9 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
   const rKey = (r: RoutineInfo) => `${r.kind}|${key(r.name)}|${r.args ?? ''}|${key(r.table ?? '')}`;
   const srm = new Map(sr.map((r) => [rKey(r), r]));
   const drm = new Map(dr.map((r) => [rKey(r), r]));
-  const routineText = (ddl: string, side: CompareSideDriver) => {
+  const routineText = (ddl: string, side: CompareSideDriver, r: RoutineInfo) => {
     if (dialect === 'mysql') return ddl.replace(/\s+DEFINER\s*=\s*\S+@\S+/i, '');
+    if (dialect === 'mssql') return mssqlText(ddl.trim(), side, r.name, r.table);
     return dialect === 'postgres' ? plain(ddl) : withoutSchema(dialect, ddl, side.schema);
   };
   // Trigger („ON tabelle“) und SQL-Rümpfe (BEGIN ATOMIC) hängen wie Views am search_path; Zeichenketten-Rümpfe bleiben, wie sie sind
@@ -659,7 +677,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
   };
   const routineScript = (r: RoutineInfo, ddl: string): string => {
     const schema = dialect === 'mysql' ? '' : dst.schema;
-    if (dialect === 'mssql') return editorScript('mssql', schema, r, rewriteRefs('mssql', rewriteHead('mssql', createOrAlter(ddl), src.schema, dst.schema), src.schema, dst.schema)).trimEnd();
+    if (dialect === 'mssql') return end(mssqlTarget(r.name, ddl.trim(), r.name, r.table));
     if (dialect === 'postgres') {
       // PostgreSQL-Funktionen per CREATE OR REPLACE (ein DROP scheiterte an abhängigen Views/Triggern)
       if (r.kind !== 'trigger') return dumpScript('postgres', schema, r, rewriteHead('postgres', ddl, src.schema, dst.schema), false).trimEnd();
@@ -693,7 +711,7 @@ export async function compareSchemas(dialect: Dialect, src: CompareSideDriver, d
         items.push({ ...base(d), status: 'onlyTarget', details: ['nur im Ziel'], script: { drop: [dropRoutine(d)] } });
       } else {
         const [a, b] = await Promise.all([srcRoutine(s!), dst.driver.routineDdl(dst.database, dst.schema, d!, true)]);
-        if (norm(routineText(a, src)) === norm(routineText(b, dst))) same++;
+        if (norm(routineText(a, src, s!)) === norm(routineText(b, dst, s!))) same++;
         else items.push({ ...base(s!), status: 'different', details: ['Text unterschiedlich'], script: { routines: [routineScript(s!, a)] } });
       }
     } catch (e) {

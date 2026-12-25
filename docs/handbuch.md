@@ -154,7 +154,8 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
   Der Verlauf enthält das SQL samt Werten – er bleibt lokal im Profil und lässt sich löschen.
 - **Prozeduren, Funktionen, Trigger** stehen im Baum in eigenen Ordnern unter der Datenbank bzw. dem Schema. Klick öffnet den Text in
   einem Abfrage-Tab, vorbereitet zum Ändern (SQL Server `CREATE OR ALTER`, PostgreSQL `CREATE OR REPLACE`; bei MySQL steht das nötige
-  `DROP` auskommentiert davor). Rechtsklick auf eine Prozedur: Aufruf in neuer Abfrage.
+  `DROP` auskommentiert davor). Bei SQL Server stehen Schema und Name aus dem Katalog im Kopf, damit `F5` genau diese Routine ändert,
+  auch wenn ihr Text ohne Schema oder mit einem alten Namen gespeichert ist. Rechtsklick auf eine Prozedur: Aufruf in neuer Abfrage.
 - **Objektsuche** (Lupe oben im Baum, `Strg+Umschalt+F`, Rechtsklick auf Verbindung oder Datenbank): findet Tabellen, Views, Spalten,
   Prozeduren, Funktionen und Trigger in allen Datenbanken der Verbindung nach Namen (höchstens 300 Treffer, die Standard-Datenbank
   zuerst). PostgreSQL und SQL Server durchsuchen höchstens 50 Datenbanken (der Rest steht unter „nicht durchsucht“), SQL Server
@@ -397,7 +398,9 @@ samt `ON DELETE`/`ON UPDATE`, CHECK-Einschränkungen), Views und Routinen. Vergl
 `staging`), schreibt das Skript Routinen, Trigger und Views auf das Ziel-Schema um, bei PostgreSQL und SQL Server auch die Verweise im
 Rumpf, und der Textvergleich lässt den Schemanamen außen vor. PostgreSQL: Rümpfe von Funktionen, die als Zeichenkette gespeichert sind
 (`AS $$ … $$`), bleiben, wie sie sind; fehlt ein eigener Typ im Ziel-Schema, verweist das Skript weiter auf den der Quelle und meldet
-das.
+das. SQL Server: Im Skript stehen Views, Routinen und Trigger wie im Dump mit Schema und Namen aus dem Katalog im Kopf (bei Triggern
+auch vor der Tabelle). Wie der Kopf gespeichert ist – ohne Schema, nach `sp_rename` mit dem alten Namen, als `ALTER` –, zählt beim
+Vergleich nicht.
 
 Rechts entsteht das **Abgleich-Skript**, das das Ziel wie die Quelle macht – in einer Reihenfolge, die Abhängigkeiten berücksichtigt
 (alte Fremdschlüssel/Indizes weg, Tabellen, neue Indizes/Fremdschlüssel, Views, Routinen). Löschungen (Spalten und Objekte, die es nur im

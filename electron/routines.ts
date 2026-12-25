@@ -22,9 +22,10 @@ const MSSQL_HEAD = new RegExp(String.raw`^(${GAP}*)(?:CREATE${GAP}+OR${GAP}+ALTE
 const MSSQL_TRIGGER_ON = new RegExp(String.raw`^(${GAP}+ON${GAP}+)(${NAME})`, 'iu');
 
 /**
- * SQL Server, Kopf für den Dump: „CREATE OR ALTER VIEW [schema].[name]“, bei Triggern auch „ON [schema].[tabelle]“ – Schema und
- * Name aus dem Katalog. Gespeichert ist der Text so, wie er einmal ausgeführt wurde: oft ohne Schema (dann legte ihn das
- * Standardschema dessen fest, der ihn anlegte), nach sp_rename bzw. ALTER SCHEMA … TRANSFER sogar mit dem alten Namen.
+ * SQL Server, Kopf für Dump, Schema-Vergleich und Editor: „CREATE OR ALTER VIEW [schema].[name]“, bei Triggern auch
+ * „ON [schema].[tabelle]“ – Schema und Name aus dem Katalog. Gespeichert ist der Text so, wie er einmal ausgeführt wurde:
+ * oft ohne Schema (dann legte ihn das Standardschema dessen fest, der ihn anlegte), nach sp_rename bzw. ALTER SCHEMA …
+ * TRANSFER sogar mit dem alten Namen.
  * Ohne Schema im Kopf landete das Objekt beim Einspielen im Standardschema des Einspielenden: Views fänden ihre Tabellen
  * nicht (Msg 208), Trigger ihre Tabelle nicht (Msg 8197).
  *
@@ -51,6 +52,11 @@ export function mssqlHead(ddl: string, schema: string, name: string, table?: str
  * Text einer Routine zum Ansehen und Ändern im Abfrage-Tab. Ausgeführt wird nichts von selbst; das Skript ist so
  * vorbereitet, dass F5 die Routine ändert (SQL Server CREATE OR ALTER, PostgreSQL CREATE OR REPLACE bei Funktionen,
  * MySQL mit DELIMITER – dort muss die alte Fassung vorher gelöscht werden, die Zeile dafür steht auskommentiert da).
+ *
+ * SQL Server: Schema und Name im Kopf aus dem Katalog (mssqlHead), der Rumpf wörtlich. Mit dem gespeicherten Kopf änderte F5
+ * nicht immer diese Routine: ohne Schema legte es bei anderem Standardschema eine zweite im eigenen Schema an (ein Trigger
+ * scheiterte mit Msg 8197 oder hinge an einer gleichnamigen Tabelle dort), nach sp_rename eine zweite unter dem alten Namen –
+ * bei einem Trigger liefen dann beide.
  */
 export function editorScript(dialect: Dialect, schema: string, r: RoutineInfo, ddl: string): string {
   const q = (s: string) => quoteIdent(dialect, s);
@@ -70,8 +76,9 @@ export function editorScript(dialect: Dialect, schema: string, r: RoutineInfo, d
     // pg_get_functiondef liefert schon CREATE OR REPLACE
     return `${ddl.trim()};\n`;
   }
-  // SQL Server (ab 2016 SP1): CREATE OR ALTER ändert die bestehende Routine
-  return `${createOrAlter(ddl.trim())}\nGO\n`;
+  // SQL Server (ab 2016 SP1): CREATE OR ALTER ändert die bestehende Routine; Kopf nicht erkannt: Text wie gespeichert
+  const body = ddl.trim();
+  return `${(schema ? mssqlHead(body, schema, r.name, r.table) : null) ?? createOrAlter(body)}\nGO\n`;
 }
 
 /**

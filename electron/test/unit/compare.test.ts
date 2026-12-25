@@ -2,9 +2,9 @@
    der Löschungen und Kopfzeilen im Abgleich-Skript (electron/compare.ts, shared/compare-script.ts) – Review Thema 6 */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ColumnInfo, CompareItem, SqlDialect, TableInfo } from '../../../shared/api-types';
+import type { ColumnInfo, CompareItem, DbObject, RoutineInfo, SqlDialect, TableInfo } from '../../../shared/api-types';
 import { compareScript } from '../../../shared/compare-script';
-import { compareSchemas, mapSchema, rewriteHead, rewriteTrigger, sequenceRefs, withoutSchema } from '../../compare';
+import { compareSchemas, mapSchema, rewriteHead, rewriteTrigger, sequenceRefs, withoutSchema, type CompareSideDriver } from '../../compare';
 import type { MetaDriver, SchemaNames } from '../../drivers/common';
 
 const column = (name: string, dataType: string, defaultValue: string | null, more: Partial<ColumnInfo> = {}): ColumnInfo => ({
@@ -91,6 +91,100 @@ test('Neue Tabelle mit Sequenz-Standardwert: eigene Sequenz als serial, fremde a
   assert.match(sql, /id serial NOT NULL/);
   assert.match(sql, /ALTER TABLE staging\.t ALTER COLUMN nr SET DEFAULT nextval\('staging\.nummern'::regclass\);/);
   assert.ok(!/IDENTITY/.test(sql), sql);
+});
+
+/** Seite eines Vergleichs ohne Datenbank: Views und Routinen mit dem Text, wie SQL Server ihn gespeichert hätte */
+function side(schema: string, views: Record<string, string>, routines: (RoutineInfo & { ddl: string })[]): CompareSideDriver {
+  const driver = {
+    listObjects: async (): Promise<DbObject[]> => Object.keys(views).map((name) => ({ name, kind: 'view' })),
+    getDdl: async (_db: string, _schema: string, name: string) => views[name],
+    listRoutines: async (): Promise<RoutineInfo[]> => routines.map(({ ddl: _ddl, ...r }) => r),
+    routineDdl: async (_db: string, _schema: string, r: RoutineInfo) => routines.find((x) => x.kind === r.kind && x.name === r.name)!.ddl,
+  };
+  return { driver: driver as unknown as MetaDriver, database: 'db', schema };
+}
+
+/** was das Abgleich-Skript im Ziel hinterließe: je Objekt der Text der Anweisung (ohne GO) */
+function applied(schema: string, items: CompareItem[]): CompareSideDriver {
+  const text = (i: CompareItem) => (i.script.views ?? i.script.routines)![0].replace(/\nGO$/, '');
+  return side(
+    schema,
+    Object.fromEntries(items.filter((i) => i.kind === 'view').map((i) => [i.name, text(i)])),
+    items.filter((i) => i.kind !== 'view').map((i) => ({ name: i.name, kind: i.kind as RoutineInfo['kind'], ...(i.table ? { table: i.table } : {}), ddl: text(i) })),
+  );
+}
+
+/** Quelle im Schema werk: Texte ohne Schema, mit altem Namen (sp_rename) und mit fremdem Schema im Kopf (ALTER SCHEMA … TRANSFER) */
+const werk = () =>
+  side(
+    'werk',
+    {
+      v_plan: 'CREATE VIEW v_plan (tag) AS SELECT tag FROM schicht',
+      v_neu: 'CREATE VIEW v_alt AS SELECT id FROM werk.zulage',
+      v_geholt: '-- aus dbo geholt\nALTER VIEW dbo.v_geholt AS SELECT 1 AS x',
+    },
+    [
+      { name: 'p_zaehl', kind: 'procedure', ddl: 'CREATE PROC p_zaehl AS SELECT COUNT(*) FROM [werk].[protokoll]' },
+      { name: 'f_anzahl', kind: 'function', ddl: 'CREATE FUNCTION f_anzahl() RETURNS int AS BEGIN RETURN 1 END' },
+      { name: 'tr_neu', kind: 'trigger', table: 'zulage', ddl: 'CREATE TRIGGER tr_alt ON zulage AFTER INSERT AS SELECT 1 FROM a JOIN b ON a.id = b.id' },
+    ],
+  );
+
+test('SQL Server: Abgleich-Skript mit Schema und Namen aus dem Katalog im Kopf, bei Triggern auch vor der Tabelle', async () => {
+  const src = werk();
+  const r = await compareSchemas('mssql', src, side('werk', {}, []));
+  assert.deepEqual(r.warnings, []);
+  const script = Object.fromEntries(r.items.map((i) => [i.name, (i.script.views ?? i.script.routines)![0]]));
+  assert.deepEqual(script, {
+    // ohne Schema gespeichert: mit – sonst landete das Objekt im Standardschema dessen, der das Skript ausführt
+    v_plan: 'CREATE OR ALTER VIEW [werk].[v_plan] (tag) AS SELECT tag FROM schicht\nGO',
+    // nach sp_rename: der Name aus dem Katalog, nicht der alte aus dem Text
+    v_neu: 'CREATE OR ALTER VIEW [werk].[v_neu] AS SELECT id FROM werk.zulage\nGO',
+    // nach ALTER SCHEMA … TRANSFER: das Schema aus dem Katalog, nicht das alte aus dem Text
+    v_geholt: '-- aus dbo geholt\nCREATE OR ALTER VIEW [werk].[v_geholt] AS SELECT 1 AS x\nGO',
+    p_zaehl: 'CREATE OR ALTER PROC [werk].[p_zaehl] AS SELECT COUNT(*) FROM [werk].[protokoll]\nGO',
+    f_anzahl: 'CREATE OR ALTER FUNCTION [werk].[f_anzahl]() RETURNS int AS BEGIN RETURN 1 END\nGO',
+    // ohne Schema vor der Tabelle scheiterte der Trigger (Msg 1088); ein ON weiter hinten bleibt
+    tr_neu: 'CREATE OR ALTER TRIGGER [werk].[tr_neu] ON [werk].[zulage] AFTER INSERT AS SELECT 1 FROM a JOIN b ON a.id = b.id\nGO',
+  });
+  // danach gleich: der Vergleich schreibt den Kopf beider Seiten gleich, der alte Name im Text der Quelle zählt nicht
+  const again = await compareSchemas('mssql', src, applied('werk', r.items));
+  assert.deepEqual(again.items.map((i) => `${i.status}:${i.kind}:${i.name}`), []);
+  assert.equal(again.same, 6);
+  // ein Ziel aus einer früheren Fassung des Skripts (Schema im Kopf, Name bloß) gilt weiter als gleich
+  const old = side('werk', { v_plan: 'CREATE OR ALTER VIEW [werk].v_plan (tag) AS SELECT tag FROM schicht' }, []);
+  assert.deepEqual((await compareSchemas('mssql', side('werk', { v_plan: 'CREATE VIEW v_plan (tag) AS SELECT tag FROM schicht' }, []), old)).items, []);
+  // ein anderer Rumpf bleibt ein Unterschied
+  const other = side('werk', { v_plan: 'CREATE VIEW v_plan (tag) AS SELECT tag FROM schicht WHERE tag IS NOT NULL' }, []);
+  const diff = await compareSchemas('mssql', side('werk', { v_plan: 'CREATE VIEW v_plan (tag) AS SELECT tag FROM schicht' }, []), other);
+  assert.deepEqual(diff.items.map((i) => `${i.status}:${i.kind}:${i.name}`), ['different:view:v_plan']);
+});
+
+test('SQL Server: anderes Ziel-Schema – Kopf aus dem Katalog aufs Ziel-Schema, Verweise im Rumpf wie bisher umgeschrieben', async () => {
+  const src = werk();
+  const r = await compareSchemas('mssql', src, side('lager', {}, []));
+  assert.deepEqual(r.warnings, []);
+  const script = Object.fromEntries(r.items.map((i) => [i.name, (i.script.views ?? i.script.routines)![0]]));
+  assert.deepEqual(script, {
+    v_plan: 'CREATE OR ALTER VIEW [lager].[v_plan] (tag) AS SELECT tag FROM schicht\nGO',
+    v_neu: 'CREATE OR ALTER VIEW [lager].[v_neu] AS SELECT id FROM [lager].zulage\nGO',
+    v_geholt: '-- aus dbo geholt\nCREATE OR ALTER VIEW [lager].[v_geholt] AS SELECT 1 AS x\nGO',
+    p_zaehl: 'CREATE OR ALTER PROC [lager].[p_zaehl] AS SELECT COUNT(*) FROM [lager].[protokoll]\nGO',
+    f_anzahl: 'CREATE OR ALTER FUNCTION [lager].[f_anzahl]() RETURNS int AS BEGIN RETURN 1 END\nGO',
+    tr_neu: 'CREATE OR ALTER TRIGGER [lager].[tr_neu] ON [lager].[zulage] AFTER INSERT AS SELECT 1 FROM a JOIN b ON a.id = b.id\nGO',
+  });
+  const again = await compareSchemas('mssql', src, applied('lager', r.items));
+  assert.deepEqual(again.items.map((i) => `${i.status}:${i.kind}:${i.name}`), []);
+});
+
+test('SQL Server: Kopf nicht erkannt – Text wie bisher, mit Hinweis', async () => {
+  const src = side('werk', { v: 'SELECT 1' }, [{ name: 'tr', kind: 'trigger', table: 't', ddl: 'CREATE TRIGGER tr AFTER INSERT AS SELECT 1' }]);
+  const r = await compareSchemas('mssql', src, side('lager', {}, []));
+  assert.deepEqual(r.items.map((i) => (i.script.views ?? i.script.routines)![0]), ['SELECT 1\nGO', 'CREATE OR ALTER TRIGGER [lager].tr AFTER INSERT AS SELECT 1\nGO']);
+  assert.deepEqual(r.warnings, [
+    'View v: Kopf der Definition nicht erkannt – Schema und Name stehen im Skript wie gespeichert, bitte prüfen.',
+    'tr: Kopf der Definition nicht erkannt – Schema und Name stehen im Skript wie gespeichert, bitte prüfen.',
+  ]);
 });
 
 test('F037: PostgreSQL – Funktion und Trigger auf das Ziel-Schema', () => {

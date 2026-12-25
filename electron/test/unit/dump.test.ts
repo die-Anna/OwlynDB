@@ -326,8 +326,27 @@ test('SQL Server, Dump: Schema und Name aus dem Katalog im Kopf, bei Triggern au
     'DROP TRIGGER IF EXISTS [werk].[tr];\nGO\nCREATE OR ALTER TRIGGER [werk].[tr] ON [werk].[t] AFTER INSERT AS SELECT 1\nGO\n',
   );
   assert.equal(dumpScript('mssql', 'werk', { name: 'p', kind: 'procedure' }, '  ALTER PROCEDURE p AS SELECT 1  ', false), 'CREATE OR ALTER PROCEDURE [werk].[p] AS SELECT 1\nGO\n');
-  // der Editor zeigt weiter den gespeicherten Wortlaut
-  assert.equal(editorScript('mssql', 'werk', { name: 'p', kind: 'procedure' }, 'ALTER PROCEDURE p AS SELECT 1'), 'CREATE OR ALTER PROCEDURE p AS SELECT 1\nGO\n');
+});
+
+test('SQL Server, Editor: F5 ändert die geöffnete Routine – Schema und Name aus dem Katalog im Kopf, Rumpf wörtlich', () => {
+  // ohne Schema gespeichert: mit anderem Standardschema legte F5 sonst eine zweite Routine im eigenen Schema an
+  assert.equal(editorScript('mssql', 'werk', { name: 'p', kind: 'procedure' }, 'ALTER PROCEDURE p AS SELECT 1 FROM t'), 'CREATE OR ALTER PROCEDURE [werk].[p] AS SELECT 1 FROM t\nGO\n');
+  assert.equal(
+    editorScript('mssql', 'werk', { name: 'f', kind: 'function' }, '-- Kopf\ncreate function f(@a int) returns int as begin return @a end\n'),
+    '-- Kopf\nCREATE OR ALTER function [werk].[f](@a int) returns int as begin return @a end\nGO\n',
+  );
+  // Trigger: auch die Tabelle – ohne Schema fände SQL Server sie nicht (Msg 8197) oder nähme eine gleichnamige im eigenen Schema
+  assert.equal(
+    editorScript('mssql', 'werk', { name: 'tr', kind: 'trigger', table: 'zulage' }, 'CREATE TRIGGER tr ON zulage AFTER INSERT AS SELECT 1'),
+    'CREATE OR ALTER TRIGGER [werk].[tr] ON [werk].[zulage] AFTER INSERT AS SELECT 1\nGO\n',
+  );
+  // nach sp_rename steht im Text der alte Name: F5 legte sonst einen zweiten Trigger an, und beide liefen
+  assert.equal(
+    editorScript('mssql', 'werk', { name: 'tr_neu', kind: 'trigger', table: 'zulage' }, 'CREATE TRIGGER werk.tr_alt ON werk.zulage AFTER INSERT AS SELECT 1'),
+    'CREATE OR ALTER TRIGGER [werk].[tr_neu] ON [werk].[zulage] AFTER INSERT AS SELECT 1\nGO\n',
+  );
+  // Kopf nicht erkannt: wie gespeichert
+  assert.equal(editorScript('mssql', 'werk', { name: 'p', kind: 'procedure' }, 'EXEC nix'), 'EXEC nix\nGO\n');
 });
 
 test('F168: Namen mit Zeilenumbruch bleiben in den Kommentarzeilen des Editor-Skripts', () => {

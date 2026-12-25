@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Dialect } from '../../../shared/api-types';
-import { executeWarnings, pickStatements, SEVERAL_IN_BATCH, type PickRequest } from '../../../shared/query-pick';
+import { executeWarnings, pickStatements, rowsSummary, SEVERAL_IN_BATCH, type PickRequest } from '../../../shared/query-pick';
 
 const pick = (text: string, mode: 'current' | 'all', cursor: number, dialect: Dialect = 'mysql', selection?: PickRequest['selection']) =>
   pickStatements({ text, mode, cursor, dialect, selection });
@@ -123,6 +123,17 @@ test('Plan mit Laufzeit: schreibende Anweisung wird genannt, lesende nicht', () 
   assert.equal(both.length, 2);
   assert.match(both[0], /^Mit Laufzeit/);
   assert.match(both[1], /^DELETE ohne WHERE/);
+});
+
+// Review 25.12.2026, #1
+test('Statuszeile: abgeschnitten ohne Gesamtzahl heißt, die Anweisung wurde beendet', () => {
+  const set = (truncated: boolean, totalRows?: number) => ({ rows: [[1], [2]], truncated, totalRows });
+  const text = (truncated: boolean, totalRows?: number, dialect: Dialect = 'postgres') => rowsSummary(set(truncated, totalRows), dialect, String);
+  assert.equal(text(false), '2 Zeilen');
+  assert.equal(text(true, 5000), '2 von 5000 Zeilen');
+  assert.equal(text(true), '2 Zeilen – danach beendet, der Rest wurde nicht gelesen');
+  assert.equal(text(true, undefined, 'mysql'), '2 Zeilen – danach beendet, der Rest wurde nicht gelesen');
+  assert.equal(text(true, undefined, 'elasticsearch'), '2 Zeilen (abgeschnitten)');
 });
 
 test('SQL Server „GO n“: die Anweisungen des Batches laufen als Gruppe n-mal (wie in SSMS)', () => {

@@ -61,6 +61,18 @@ export function pickStatements(r: PickRequest): Picked | null {
   };
 }
 
+/**
+ * Zeilenzahl eines Ergebnisses für die Statuszeile. totalRows: der Server hat alles geschickt, der Rest wurde gezählt.
+ * Abgeschnitten ohne Gesamtzahl: die Anweisung wurde nach max. Zeilen beendet – was sie danach noch getan hätte, blieb aus.
+ * (Elasticsearch: dort läuft keine Anweisung, die etwas tut.)
+ */
+export function rowsSummary(set: { rows: unknown[]; truncated: boolean; totalRows?: number }, dialect: Dialect, format: (n: number) => string): string {
+  const n = format(set.rows.length);
+  if (set.totalRows !== undefined) return `${n} von ${format(set.totalRows)} Zeilen`;
+  if (!set.truncated) return `${n} Zeilen`;
+  return dialect === 'elasticsearch' ? `${n} Zeilen (abgeschnitten)` : `${n} Zeilen – danach beendet, der Rest wurde nicht gelesen`;
+}
+
 export const SEVERAL_IN_BATCH = 'Ohne „;“ oder GO gehören mehrere Zeilen zu dieser Anweisung – sie werden alle zusammen ausgeführt (markiert).';
 
 /**

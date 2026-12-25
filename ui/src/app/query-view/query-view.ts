@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, HostL
 import type * as Monaco from 'monaco-editor';
 import type { Cell, CompletionInfo, QueryPlan, QueryRun, StatementOutcome } from '../../../../shared/api-types';
 import { isConsoleRequest } from '../../../../shared/es-console';
-import { executeWarnings, pickStatements, type Picked } from '../../../../shared/query-pick';
+import { executeWarnings, pickStatements, rowsSummary, type Picked } from '../../../../shared/query-pick';
 import { rowCountsText } from '../../../../shared/row-counts';
 import { rerunBlocker } from '../../../../shared/sql-guard';
 import { api, message } from '../core/api';
@@ -114,8 +114,7 @@ export class QueryView {
     const parts = [`${n} Anweisung${n === 1 ? '' : 'en'}`];
     const set = this.results()[this.resultIndex()];
     if (set && this.view() === 'result' && set.text === undefined) {
-      const n = fmt.format(set.rows.length);
-      parts.push(set.totalRows !== undefined ? `${n} von ${fmt.format(set.totalRows)} Zeilen` : `${n} Zeilen${set.truncated ? ' (abgeschnitten)' : ''}`);
+      parts.push(rowsSummary(set, this.dialect(), (x) => fmt.format(x)));
     }
     if (r.statements.some((s) => s.rowCounts)) {
       // mehrere Zähler nicht zusammenzählen

@@ -130,7 +130,8 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
   `VOLATILE`; MySQL/MariaDB: nicht als `NO SQL` oder `READS SQL DATA` deklariert, mit schreibendem oder nicht lesbarem Rumpf); die
   Meldungen nennen sie. Funktionen, die nur lesen, deshalb als `STABLE` bzw. `READS SQL DATA` deklarieren. Nicht erkannt werden
   Funktionen, die erst in einer View oder einem Trigger aufgerufen werden, und bei MySQL/MariaDB solche, die ein anderes Programm in
-  der letzten Minute angelegt hat.
+  der letzten Minute angelegt hat. Wurde eine Anweisung nach *max. Zeilen* beendet, sagt das die Statuszeile („… danach beendet, der
+  Rest wurde nicht gelesen“).
   Binärwerte bis 1 KB erscheinen ganz, längere gekürzt. Texte erscheinen bis 1 MiB ganz; längere sind gekennzeichnet, in
   der Tabellenansicht lässt sich eine solche Zelle nicht bearbeiten, und der Export der geladenen Zeilen speichert sie gekürzt (mit
   Hinweis).

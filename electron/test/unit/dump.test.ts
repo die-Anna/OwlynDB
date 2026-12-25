@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ColumnInfo, TableInfo } from '../../../shared/api-types';
-import { generatedExpressions, mysqlDefault } from '../../drivers/mysql';
+import { generatedExpressions, mysqlDefault, mysqlExpression } from '../../drivers/mysql';
 import { columnSql, indexSql, mapType, orderByRefs, orderByUse, valueConverter } from '../../dump';
 import { createOrAlter, dumpScript, editorScript, mssqlHead } from '../../routines';
 
@@ -72,6 +72,24 @@ test('MySQL 8: Ausdruck berechneter Spalten im Wortlaut aus SHOW CREATE TABLE (g
   assert.deepEqual([...generatedExpressions('CREATE TABLE "t" (\n  "a" int,\n  "b" int GENERATED ALWAYS AS (("a" + 1)) STORED\n)')], [['b', '("a" + 1)']]);
   assert.equal(generatedExpressions('CREATE TABLE `t` (\n  `a` int\n)').size, 0);
   assert.equal(generatedExpressions('').size, 0);
+});
+
+// Review 25.12.2026, #16
+test('MySQL 8: maskierte Katalogausdrücke werden wieder gültiges SQL (mysqlExpression)', () => {
+  // so liefert der Server: eine Ebene maskiert, die Bytes als latin1 gelesen
+  const catalog = (sql: string) => Buffer.from(sql, 'utf8').toString('latin1').replace(/[\\']/g, '\\$&');
+  for (const sql of [
+    "(`status` in (_utf8mb4'offen',_utf8mb4'O\\'Brien',_utf8mb4'a\\\\b'))",
+    "concat(`größe`,_utf8mb4'ü€😀 x\\ny\\0')",
+    "_utf8mb3'ö'",
+    '(curdate())',
+  ]) {
+    assert.equal(mysqlExpression(catalog(sql)), sql);
+  }
+  // _latin1: die Bytes sind schon die Zeichen – auch „Ã¼“ bleibt, wie es ist
+  assert.equal(mysqlExpression("concat(_latin1\\'ü Ã¼\\')"), "concat(_latin1'ü Ã¼')");
+  // Binärwert, der kein Text ist: als Hex
+  assert.equal(mysqlExpression("_binary\\'\u00ff\u0080\\\\0\\\\\\'\\'"), "X'ff800027'");
 });
 
 test('F032: MySQL ON UPDATE CURRENT_TIMESTAMP bleibt im selben Typ, sonst Hinweis', () => {

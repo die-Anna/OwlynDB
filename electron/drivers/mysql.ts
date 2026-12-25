@@ -317,7 +317,14 @@ export class MysqlDriver implements MetaDriver {
         name: r.name,
         dataType: r.type,
         nullable: r.nullable === 'YES',
-        defaultValue: generated ? null : mysqlDefault(r.def, r.extra, r.type, mariadb),
+        defaultValue: generated
+          ? null
+          : mysqlDefault(
+              !mariadb && r.def !== null && /DEFAULT_GENERATED/i.test(r.extra) ? mysqlExpression(r.def) : r.def,
+              r.extra,
+              r.type,
+              mariadb,
+            ),
         primaryKey: r.ckey === 'PRI',
         autoIncrement: /auto_increment/i.test(r.extra),
         comment: r.comment || undefined,
@@ -374,7 +381,7 @@ export class MysqlDriver implements MetaDriver {
         indexes.set(key, i);
       }
       const col = r.Column_name == null ? null : String(r.Column_name);
-      const expr = r.Expression == null ? null : String(r.Expression);
+      const expr = r.Expression == null ? null : mysqlExpression(String(r.Expression));
       i.columns.push(col ?? (expr ? `(${expr})` : '(Ausdruck)'));
       // im Wortlaut für denselben Datenbanktyp: Präfixlänge und Sortierrichtung bleiben erhalten
       if (col) i.parts.push(`${quote(col)}${r.Sub_part != null ? `(${Number(r.Sub_part)})` : ''}${String(r.Collation) === 'D' ? ' DESC' : ''}`);
@@ -433,7 +440,7 @@ export class MysqlDriver implements MetaDriver {
       const colNames = new Set(columns.map((c) => c.name));
       checks = rows.map((r) => {
         const n = String(r.CONSTRAINT_NAME);
-        const e = String(r.CHECK_CLAUSE ?? '');
+        const e = mariadb ? String(r.CHECK_CLAUSE ?? '') : mysqlExpression(String(r.CHECK_CLAUSE ?? ''));
         // MariaDB: ein CHECK direkt an der Spalte heißt wie die Spalte – im Ziel ohne Namen (MySQL 8 verlangt schemaweit eindeutige Namen)
         return { name: n, expression: /^\(.*\)$/s.test(e) ? e : `(${e})`, ...(mariadb && colNames.has(n) ? { column: true } : {}) };
       });
@@ -861,6 +868,28 @@ export function mysqlDefault(raw: string | null, extra: string, type: string, ma
   if (NUMERIC_TYPE.test(type) && /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(raw)) return raw;
   return literal('mysql', raw);
 }
+
+/**
+ * MySQL 8: CHECK_CLAUSE, COLUMN_DEFAULT eines Ausdrucks und SHOW INDEX.Expression als gültiges SQL. Der Server liefert sie wie
+ * in ein Literal gepackt (\' statt ', \\ statt \) und ihre Bytes als latin1 gelesen (Umlaute doppelt kodiert). SHOW CREATE TABLE
+ * taugt hier nicht als Quelle: Zeichen außerhalb der BMP und Literale mit _latin1 stehen dort als „?“.
+ */
+export function mysqlExpression(raw: string): string {
+  const utf8 = /[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}/g;
+  const decode = (s: string) => s.replace(utf8, (bytes) => Buffer.from(bytes, 'latin1').toString('utf8'));
+  const quoted = /`(?:[^`]|``)*`|(_[a-z0-9]+)?'(?:\\[\s\S]|[^'\\])*'/gi;
+  return raw.replace(/\\([\s\S])/g, '$1').replace(quoted, (token: string, intro?: string) => {
+    // Literale anderer Zeichensätze (_latin1'…') stehen schon richtig da
+    if (intro && !/^_(utf8|utf8mb3|utf8mb4|binary)$/i.test(intro)) return token;
+    // Binärwert, der kein Text ist: als Hex, sonst käme er beim Einspielen mit anderen Bytes an
+    if (intro?.toLowerCase() === '_binary' && /[\x80-\xff]/.test(token.replace(utf8, ''))) {
+      const bytes = token.slice(intro.length + 1, -1).replace(/\\([\s\S])/g, (_m, c: string) => ESCAPED[c] ?? c);
+      return `X'${Buffer.from(bytes, 'latin1').toString('hex')}'`;
+    }
+    return decode(token);
+  });
+}
+const ESCAPED: Record<string, string> = { '0': '\0', b: '\b', n: '\n', r: '\r', t: '\t', Z: '\x1a' };
 
 /**
  * Ausdrücke der berechneten Spalten aus dem Text von SHOW CREATE TABLE: Spaltenname → Ausdruck ohne die äußere Klammer.

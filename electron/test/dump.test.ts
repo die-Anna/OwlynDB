@@ -438,6 +438,40 @@ async function specialObjects() {
   }
 }
 
+/** Textliterale in CHECK, Ausdrucks-Standardwert und Funktionsindex (MySQL 8 liefert sie im Katalog maskiert) */
+// Review 25.12.2026, #16
+async function mysqlExpressions() {
+  console.log('\nAusdrücke mit Textliteralen: mysql');
+  const x = 'dump_expr';
+  const y = 'dump_expr_ziel';
+  const file = path.join(dir, `${x}.sql`);
+  await step('Dump einspielen: CHECK, Standardwerte und Funktionsindex sind wieder da und wirken', async () => {
+    await createDb('mysql', x);
+    await exec(
+      'mysql',
+      x,
+      'CREATE TABLE artikel (id int AUTO_INCREMENT PRIMARY KEY, status varchar(20) NOT NULL, ' +
+        "notiz text DEFAULT ('neu'), kunde varchar(40) DEFAULT (concat('O''Brien')), pfad varchar(40) DEFAULT (concat('a\\\\b ü😀')), " +
+        "UNIQUE KEY ix_status ((lower(concat(status,'\\\\x''ü')))), " +
+        "CONSTRAINT ck_status CHECK (status IN ('offen','zu','O''Brien','a\\\\b','grün')))",
+    );
+    await exec('mysql', x, "INSERT INTO artikel (status) VALUES ('offen'), ('a\\\\b'), ('grün')");
+    await dumpDb('mysql', 'mysql', x, file, false);
+    await dropDb('mysql', y);
+    const r = await load('mysql', y, file);
+    assert.equal(r.state, 'done', `${r.error} ${r.log.join(' | ')}`);
+    await exec('mysql', y, "INSERT INTO artikel (status) VALUES ('O''Brien')");
+    const neu = (column: string) => scalar('mysql', y, `SELECT ${column} FROM artikel WHERE status = 'O''Brien'`);
+    assert.deepEqual([await neu('notiz'), await neu('kunde'), await neu('pfad')], ['neu', "O'Brien", 'a\\b ü😀']);
+    await assert.rejects(exec('mysql', y, "INSERT INTO artikel (status) VALUES ('weg')"), /ck_status|check constraint/i);
+    await assert.rejects(exec('mysql', y, "INSERT INTO artikel (status) VALUES ('GRÜN')"), /Duplicate/i);
+    const ref = (database: string) => ({ connectionId: ids.mysql, database, schema: '', name: 'artikel', kind: 'table' as const });
+    const a = await m.describeTable(ref(x));
+    const b = await m.describeTable(ref(y));
+    assert.deepEqual([b.checks, b.indexes, b.columns], [a.checks, a.indexes, a.columns]);
+  });
+}
+
 async function main() {
   assertTestContainers(Object.entries(targets).map(([name, x]) => ({ name, host: '127.0.0.1', port: x.port })));
   for (const d of Object.keys(targets) as SqlDialect[]) ids[d] = (await store.save(input(d))).id;
@@ -469,6 +503,7 @@ async function main() {
   }
 
   await specialObjects();
+  await mysqlExpressions();
 
   console.log('\nFremde Dumps');
   const mysqldump = (...extra: string[]) =>

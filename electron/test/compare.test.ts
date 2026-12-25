@@ -238,6 +238,21 @@ async function main() {
       });
     }
 
+    // Review 25.12.2026, #16
+    if (dialect === 'mysql') {
+      await step('Textliterale in CHECK, Standardwert, Funktionsindex: gleich = kein Unterschied, fehlende Tabelle anlegbar', async () => {
+        const table = (name: string) =>
+          `CREATE TABLE ${name} (id int PRIMARY KEY, status varchar(20) NOT NULL, notiz text DEFAULT ('O''Brien a\\\\b ü'), ` +
+          `KEY ix_${name} ((lower(concat(status,'\\\\x''ü')))), CONSTRAINT ck_${name} CHECK (status IN ('offen','O''Brien','a\\\\b')))`;
+        await run('cmp_src', [table('gleich'), table('fehlt')]);
+        await run('cmp_dst', [table('gleich')]);
+        const r = await m.compareSchemas(req);
+        assert.deepEqual(r.items.map(label), ['onlySource:table:fehlt']);
+        await run('cmp_dst', splitSql(compareScript(dialect, r.items, true), dialect).map((s) => s.sql));
+        assert.deepEqual((await m.compareSchemas(req)).items.map(label), []);
+      });
+    }
+
     await step('verschiedene Datenbanktypen: abgelehnt', async () => {
       const other = await store.save({ name: 'x', dialect: dialect === 'mysql' ? 'postgres' : 'mysql', host: '127.0.0.1', port: 1, user: 'x', options: {} });
       await assert.rejects(m.compareSchemas({ ...req, target: { ...req.target, connectionId: other.id } }), /desselben Typs/);

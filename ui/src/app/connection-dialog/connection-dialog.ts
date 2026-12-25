@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DEFAULT_PORT, DIALECT_LABEL, SHORT_MAX, type ConnectionInput, type ConnectionOptions, type Dialect } from '../../../../shared/api-types';
+import { unverifiedTls } from '../../../../shared/tls-settings';
 import { api, message } from '../core/api';
 import { AppState } from '../core/state';
 import { badgeInk } from '../ui/conn-badge';
@@ -51,6 +52,8 @@ export class ConnectionDialog {
   });
   /** SQL Server ohne Verschlüsselung: Passwort (nur verschleiert) und Daten gehen im Klartext über das Netz */
   protected readonly plainMssql = computed(() => this.form().dialect === 'mssql' && !this.form().options?.encrypt && !this.form().options?.tunnel);
+  /** verschlüsselt, aber das Serverzertifikat bleibt ungeprüft */
+  protected readonly unverified = computed(() => unverifiedTls(this.form().dialect, this.form().options));
   /** Laufnummer von Testen und Speichern: eine späte Antwort trifft nicht den inzwischen neu geöffneten Dialog */
   private seq = 0;
 

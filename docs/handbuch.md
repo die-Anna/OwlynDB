@@ -278,6 +278,11 @@ Im Verbindungsdialog: CA als **PEM**; das Client-Zertifikat als PEM (Zertifikat 
   beim Trennen. SSH sendet alle 15 s ein Keepalive; reißt SSH trotzdem ab, wird es beim nächsten Zugriff neu aufgebaut
   (auch hier: erst nur neu verbinden, nichts ausführen).
 
+Läuft eine Verbindung verschlüsselt, ohne dass das Serverzertifikat geprüft wird (*Serverzertifikat* nicht angehakt, bei SQL Server
+*Serverzertifikat vertrauen*), weist der Verbindungsdialog darauf hin: Wer sich dazwischenschaltet, kann dann Passwort und Daten
+mitlesen. Bei MySQL/MariaDB und PostgreSQL ohne TLS-Tunnel ist die Prüfung in neuen Verbindungen aus, bei SQL Server
+*Serverzertifikat vertrauen* an.
+
 Proxys schließen Verbindungen, über die eine Weile nichts läuft (HAProxy: `timeout client`/`timeout server`).
 Deshalb schicken offene Abfrage-Tabs alle 20 s ein Lebenszeichen (`SELECT 1`). War eine Sitzung trotzdem weg, wird sie beim
 nächsten Ausführen neu aufgebaut, und eine gelbe Leiste weist darauf hin, dass Transaktion und temporäre Tabellen verloren sind
@@ -457,7 +462,8 @@ der Key, wie `POST _security/api_key` ihn als „encoded“ liefert, oder `id:sc
 kann trotzdem verbinden (Name und Version bleiben dann unbekannt); die Indexliste braucht `monitor` oder `view_index_metadata`,
 die Spalten mit nur `read` kommen aus `_field_caps` (ohne Datumsformat). *HTTPS* hat dieselben Zertifikatsoptionen wie TLS bei
 den anderen Datenbanken (CA, Prüfen, Client-Zertifikat, SNI) – auch für einen Proxy davor, der das Client-Zertifikat prüft; eine
-Umleitung des Proxys (301/302) meldet OwlynDB mit Ziel. Der SSH-Tunnel geht wie gewohnt (Ziel aus Sicht des SSH-Servers, z. B.
+Umleitung des Proxys (301/302) meldet OwlynDB mit Ziel. Läuft HTTPS ohne Prüfung des Serverzertifikats, weist der Dialog darauf
+hin. Der SSH-Tunnel geht wie gewohnt (Ziel aus Sicht des SSH-Servers, z. B.
 `localhost 9200`), auch mit SSH im TLS-Tunnel durch einen Proxy mit SNI und Client-Zertifikat (*TLS-Tunnel mit Client-Zertifikat*
 erscheint neben *SSH-Tunnel*).
 

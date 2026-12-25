@@ -70,6 +70,12 @@
         @if (plainMssql()) {
           <span></span>
           <div class="note warn">Ohne Verschlüsselung gehen Passwort (nur leicht verschleiert) und Daten im Klartext über das Netz.</div>
+        } @else if (unverified()) {
+          <span></span>
+          <div class="note warn">
+            Das Serverzertifikat wird nicht geprüft. Die Verbindung ist verschlüsselt, aber wer sich dazwischenschaltet, kann
+            {{ apiKey() ? 'API-Key' : 'Passwort' }} und Daten mitlesen.
+          </div>
         }
 
         <label>Sicherheit</label>

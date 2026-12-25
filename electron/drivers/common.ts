@@ -24,6 +24,7 @@ import type {
 } from '../../shared/api-types';
 import { errorRanges, type ErrorRange } from '../../shared/error-location';
 import { readOnlyViolation } from '../../shared/sql-guard';
+import { cutText, isCutText, TEXT_LIMIT } from '../../shared/cut-text';
 import { checkWhere } from '../../shared/sql-util';
 import type { ExportCell } from '../export';
 
@@ -334,7 +335,7 @@ export interface CopyTarget {
 }
 
 export interface ExecResult {
-  sets: { columns: ResultColumn[]; rows: Cell[][]; truncated: boolean; totalRows?: number; binaryCut?: boolean }[];
+  sets: { columns: ResultColumn[]; rows: Cell[][]; truncated: boolean; totalRows?: number; binaryCut?: boolean; textCut?: boolean }[];
   rowsAffected?: number;
 }
 
@@ -346,6 +347,7 @@ export class ResultCollector {
   readonly rows: Cell[][] = [];
   count = 0;
   private binaryCut = false;
+  private textCut = false;
 
   constructor(
     readonly columns: ResultColumn[],
@@ -357,7 +359,9 @@ export class ResultCollector {
     this.count++;
     if (this.rows.length >= this.max) return;
     if (!this.binaryCut) this.binaryCut = row.some((v) => v instanceof Uint8Array && v.length > HEX_LIMIT);
-    this.rows.push(this.convert(row));
+    const cells = this.convert(row);
+    if (!this.textCut) this.textCut = cells.some(isCutText);
+    this.rows.push(cells);
   }
 
   /** stoppedAt: nach so vielen Zeilen hört der Server von sich aus auf bzw. wurde aufgehört – dann ist die Gesamtzahl offen */
@@ -370,8 +374,14 @@ export class ResultCollector {
       truncated,
       ...(known ? { totalRows: this.count } : {}),
       ...(this.binaryCut ? { binaryCut: true } : {}),
+      ...(this.textCut ? { textCut: true } : {}),
     };
   }
+}
+
+/** Kennzeichen für eine Tabellenseite bzw. ein Ergebnis: mindestens ein Text ist in der Anzeige gekürzt */
+export function textCutFlag(rows: Cell[][]): { textCut?: boolean } {
+  return rows.some((r) => r.some(isCutText)) ? { textCut: true } : {};
 }
 
 /** Abfrage-Arten für BaseSession.prepare */
@@ -779,15 +789,14 @@ export function errorText(e: unknown): string {
 
 /** Binärwerte bis zu dieser Länge erscheinen ganz (Schlüssel, Hashes, kleine Dateien), längere gekürzt */
 export const HEX_LIMIT = 1024;
-/** Texte in der Anzeige höchstens so lang (Zeichen): ein riesiger Wert ginge sonst ungekürzt an die Oberfläche */
-export const TEXT_LIMIT = 1024 * 1024;
+export { TEXT_LIMIT };
 
 /** Werte so umwandeln, dass sie über IPC gehen und im Grid lesbar sind. */
 export function normalizeCell(v: unknown): Cell {
   if (v === null || v === undefined) return null;
   switch (typeof v) {
     case 'string':
-      return v.length > TEXT_LIMIT ? `${v.slice(0, TEXT_LIMIT)}… (${v.length} Zeichen)` : v;
+      return cutText(v);
     case 'boolean':
       return v;
     case 'number':

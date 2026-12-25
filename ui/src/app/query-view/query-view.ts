@@ -516,6 +516,7 @@ export class QueryView {
       truncated: set.truncated,
       totalRows: set.totalRows,
       binaryCut: set.binaryCut,
+      textCut: set.textCut,
       rerun: st && sessionId && !blocker ? { sessionId, statement: { sql: st.sql, offset: 0 }, resultIndex: nth } : undefined,
       rerunBlocker: blocker ?? undefined,
       baseName: `abfrage-${this.tab().number}` + (n > 1 ? `-ergebnis-${this.resultIndex() + 1}` : ''),

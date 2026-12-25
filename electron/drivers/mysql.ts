@@ -37,6 +37,7 @@ import {
   MetaDriver,
   exportCell,
   normalizeCell,
+  textCutFlag,
   NUMERIC_TYPE,
   ResultCollector,
   RowSink,
@@ -526,9 +527,11 @@ export class MysqlDriver implements MetaDriver {
     const { sql, params } = buildTableQuery(dialect, req, columns, false);
     const t0 = performance.now();
     const [rows, fields] = await this.readOnly((c) => c.query({ sql, values: params, rowsAsArray: true }));
+    const cells = (rows as unknown[][]).map((r) => r.map(normalizeCell));
     return {
       columns: columnsOf(fields as mysql.FieldPacket[]),
-      rows: (rows as unknown[][]).map((r) => r.map(normalizeCell)),
+      rows: cells,
+      ...textCutFlag(cells),
       sql: buildTableQuery(dialect, req, columns, false, true).sql,
       durationMs: Math.round(performance.now() - t0),
     };

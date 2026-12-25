@@ -723,6 +723,8 @@ export interface ResultColumn {
 export interface TableDataResult {
   columns: ResultColumn[];
   rows: Cell[][];
+  /** mindestens ein Text ist in der Anzeige gekürzt (über 1 MiB) */
+  textCut?: boolean;
   /** die tatsächlich ausgeführte Abfrage (zum Übernehmen in ein Abfrage-Fenster) */
   sql: string;
   durationMs: number;
@@ -744,6 +746,8 @@ export interface QueryResultSet {
   totalRows?: number;
   /** mindestens ein Binärwert ist in der Anzeige gekürzt (über 1 KB) – vollständig nur über den Export mit erneuter Ausführung */
   binaryCut?: boolean;
+  /** mindestens ein Text ist in der Anzeige gekürzt (über 1 MiB) – vollständig nur über den Export mit erneuter Ausführung */
+  textCut?: boolean;
   /** Name des Reiters (Elasticsearch: „Treffer“, „Aggregation …“, „JSON“); fehlt = „Ergebnis n“ */
   label?: string;
   /** Elasticsearch: Antwort als Text statt Tabelle (JSON bzw. die Textausgabe von _cat) */

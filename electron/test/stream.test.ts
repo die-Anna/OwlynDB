@@ -73,6 +73,9 @@ async function longTextExport(t: Target, id: string, sid: string, object: { data
   const full = 'a'.repeat(TEXT_LIMIT) + 'ENDE-7';
   const table = await manager.exportTable({ object: { connectionId: id, kind: 'table', ...object }, limit: 0, offset: 0, sort: [] }, csv(t + '-lang-tabelle', dialect));
   const query = await manager.exportQuery(sid, { sql, offset: 0 }, 0, csv(t + '-lang-abfrage', dialect));
+  // Review 25.12.2026, #287: Abfrage-Ergebnis und Tabellenseite sagen, dass sie gekürzt sind
+  assert.equal((await run(sid, sql)).results[0].textCut, true);
+  assert.equal((await manager.fetchTable({ object: { connectionId: id, kind: 'table', ...object }, limit: 10, offset: 0, sort: [] })).textCut, true);
   for (const e of [table!, query!]) {
     const line = csvLines(e.file)[1];
     assert.equal(line.length, full.length + 2, path.basename(e.file));

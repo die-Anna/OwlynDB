@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, effect, HostListener, inject, input, signal, untracked, viewChild } from '@angular/core';
 import type { Cell, ResultColumn, RowChange, SortSpec, TableDataRequest, TableInfo } from '../../../../shared/api-types';
+import { isCutText } from '../../../../shared/cut-text';
 import { EditState } from '../../../../shared/edit-state';
 import { baseType, condition, isBinaryType, keyColumns, objectName } from '../../../../shared/sql-util';
 import { api, message } from '../core/api';
@@ -37,6 +38,8 @@ export class TableView {
   protected error = signal<string | null>(null);
   protected sql = signal('');
   protected durationMs = signal(0);
+  /** die geladene Seite enthält in der Anzeige gekürzte Texte */
+  private textCut = false;
   protected total = signal<number | null>(null);
   protected counting = signal(false);
   protected limit = signal(500);
@@ -159,6 +162,8 @@ export class TableView {
     if (this.edit.isDeleted(row)) return false;
     const c = this.colInfo(col);
     if (!c) return false;
+    // in der Anzeige gekürzter Text: zurückgeschrieben ginge der Rest verloren (Hinweis als Tooltip der Zelle)
+    if (isCutText(row[col])) return false;
     const t = baseType(c.dataType);
     // Binärdaten werden gekürzt angezeigt, Arrays als JSON, MySQL-Geometrie als Text – nicht zurückschreibbar. Nur der
     // Typname zählt: enum('image','video') oder eine Domäne image_ref sperrten die Spalte sonst ohne Hinweis
@@ -306,6 +311,7 @@ export class TableView {
       // neue Zeilen-Objekte: alte Änderungsstände gelten nicht mehr
       this.edit.clear();
       this.pending.set(0);
+      this.textCut = !!r.textCut;
       this.sql.set(r.sql);
       this.durationMs.set(r.durationMs);
     } catch (e) {
@@ -406,7 +412,7 @@ export class TableView {
       kind: 'table',
       req: this.request(),
       // nur gespeicherte Zeilen (neue, noch nicht gespeicherte haben Lücken)
-      page: { columns: this.columns(), rows: this.rows().filter((r) => !this.edit.isAdded(r)) as Cell[][] },
+      page: { columns: this.columns(), rows: this.rows().filter((r) => !this.edit.isAdded(r)) as Cell[][], textCut: this.textCut },
       total: this.total(),
       baseName: ref.name,
       dialect: this.dialect(),

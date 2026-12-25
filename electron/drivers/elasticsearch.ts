@@ -30,7 +30,7 @@ import type {
 } from '../../shared/api-types';
 import { esReadOnlyViolation, isConsoleRequest, parseRequest, type EsRequest } from '../../shared/es-console';
 import { checkWhere, quoteIdent } from '../../shared/sql-util';
-import { ABORTED, errorText, normalizeCell, STREAM_BATCH, type DriverConfig, type MetaDriver, type RowSink, type ServerSessions, type Session } from './common';
+import { ABORTED, errorText, normalizeCell, STREAM_BATCH, textCutFlag, type DriverConfig, type MetaDriver, type RowSink, type ServerSessions, type Session } from './common';
 
 /** größte Antwort, die OwlynDB annimmt (eine Suche mit size 10 000 und großen Dokumenten kommt auf einige 10 MB) */
 const MAX_RESPONSE = 256 * 1024 * 1024;
@@ -912,9 +912,11 @@ export class ElasticDriver implements MetaDriver {
     }
     const { columns, paths } = this.tableColumns(fields, view);
     const extra = this.extraKeys(hits, paths);
+    const rows = this.rowsOf(hits, paths, extra, view);
     return {
       columns: [...columns, ...extra.map((k) => col(k, ''))],
-      rows: this.rowsOf(hits, paths, extra, view),
+      rows,
+      ...textCutFlag(rows),
       // für „Als Abfrage“: dieselbe Suche als Anfrage im Abfrage-Tab (Name kodiert: ein + im Namen würde sonst zum Leerzeichen)
       sql: `${note}GET ${enc(index)}/_search\n${JSON.stringify(body, null, 2)}`,
       durationMs: Math.round(performance.now() - t0),
@@ -1330,7 +1332,7 @@ class EsSession implements Session {
             sets = [await this.driver.sql(st.sql, maxRows, this.abort.signal)];
           }
           // mehrere Anweisungen: Reiter nach Anweisung nummerieren („2 · SQL“), sonst sind sie kaum zuzuordnen
-          for (const set of sets) results.push({ statementIndex: idx, ...set, label: statements.length > 1 ? `${idx + 1} · ${set.label ?? 'Ergebnis'}` : set.label });
+          for (const set of sets) results.push({ statementIndex: idx, ...set, ...textCutFlag(set.rows), label: statements.length > 1 ? `${idx + 1} · ${set.label ?? 'Ergebnis'}` : set.label });
           outcomes.push({ statementIndex: idx, sql: st.sql, durationMs: Math.round(performance.now() - s0), resultSets: sets.length });
         } catch (e) {
           outcomes.push({ statementIndex: idx, sql: st.sql, durationMs: Math.round(performance.now() - s0), resultSets: 0, error: this.cancelRequested ? 'Abgebrochen.' : errorText(e) });

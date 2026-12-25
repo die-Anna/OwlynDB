@@ -39,6 +39,7 @@ import {
   groupIncoming,
   MetaDriver,
   normalizeCell,
+  textCutFlag,
   NUMERIC_TYPE,
   ResultCollector,
   RowSink,
@@ -711,9 +712,11 @@ export class MssqlDriver implements MetaDriver {
       return (await r.query(text)) as sql.IResult<unknown> & { columns?: MssqlColumn[][] };
     });
     const cols = restoreTypes(columnsOf(res.columns?.[0] ?? []), columns);
+    const rows = convertRows((res.recordset ?? []) as unknown as unknown[][], cols);
     return {
       columns: cols,
-      rows: convertRows((res.recordset ?? []) as unknown as unknown[][], cols),
+      rows,
+      ...textCutFlag(rows),
       sql: buildTableQuery(dialect, req, columns, false, true).sql,
       durationMs: Math.round(performance.now() - t0),
     };

@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ColumnInfo, TableDataRequest } from '../../../shared/api-types';
-import { buildTableQuery, escapeLike, exportCell, normalizeCell, TEXT_LIMIT } from '../../drivers/common';
+import { isCutText } from '../../../shared/cut-text';
+import { buildTableQuery, escapeLike, exportCell, normalizeCell, ResultCollector, TEXT_LIMIT, textCutFlag } from '../../drivers/common';
 import { esCell, esExportCell } from '../../drivers/elasticsearch';
 import { isUseStatement, mysqlDialect } from '../../drivers/mysql';
 
@@ -65,6 +66,24 @@ test('lange Texte: Export, Dump, Kopie und Vergleich bekommen sie vollständig, 
   assert.ok((esCell(big) as string).length < big.length);
   assert.equal(exportCell(12n), '12');
   assert.equal(esExportCell({ a: 1 }), '{"a":1}');
+});
+
+// Review 25.12.2026, #287
+test('gekürzte Texte sind gekennzeichnet (textCut), ganze nicht', () => {
+  const cut = normalizeCell('x'.repeat(TEXT_LIMIT + 1));
+  assert.ok(isCutText(cut));
+  for (const v of ['x'.repeat(TEXT_LIMIT + 100), 'kurz … (2000000 Zeichen)', 'x'.repeat(TEXT_LIMIT), null, 5]) assert.equal(isCutText(v), false);
+  const set = (value: string, max = 10) => {
+    const c = new ResultCollector([], max, (r) => r.map(normalizeCell));
+    c.add([1, value]);
+    return c.result();
+  };
+  assert.equal(set('x'.repeat(TEXT_LIMIT + 1)).textCut, true);
+  assert.equal(set('x'.repeat(TEXT_LIMIT)).textCut, undefined);
+  // nicht angezeigte Zeilen (über max. Zeilen) zählen nicht
+  assert.equal(set('x'.repeat(TEXT_LIMIT + 1), 0).textCut, undefined);
+  assert.deepEqual(textCutFlag([[1], [cut]]), { textCut: true });
+  assert.deepEqual(textCutFlag([[1, 'kurz']]), {});
 });
 
 test('F088: USE hinter vielen Blockkommentaren in konstanter Zeit', () => {

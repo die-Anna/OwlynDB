@@ -122,7 +122,9 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
   (`sql_select_limit`, wie Connector/J) und PostgreSQL (Cursor) hören danach von selbst auf; SQL Server bricht in einem lesenden Batch
   die letzte Ergebnismenge ab (ein Abbruch beendet den ganzen Batch – frühere Ergebnisse kommen deshalb ganz). Sonst wird der Rest nur
   gezählt („5 000 von 123 456 Zeilen“). Nicht begrenzt werden Pläne, `FOR UPDATE` (sonst wären nur die ersten Zeilen gesperrt) und
-  Prozeduren. Binärwerte bis 1 KB erscheinen ganz, längere gekürzt.
+  Prozeduren. Binärwerte bis 1 KB erscheinen ganz, längere gekürzt. Texte erscheinen bis 1 MiB ganz; längere sind gekennzeichnet, in
+  der Tabellenansicht lässt sich eine solche Zelle nicht bearbeiten, und der Export der geladenen Zeilen speichert sie gekürzt (mit
+  Hinweis).
 - **Formatieren** (`Umschalt+Alt+F` oder Knopf im Abfrage-Tab): ganzer Text bzw. Markierung, passend zum Datenbanktyp; jede Anweisung
   einzeln, `GO`/`DELIMITER` und Prozeduren mit eigenem Trennzeichen bleiben unverändert. `Strg+Z` nimmt es zurück.
 - **Ausführungsplan** (Knopf *Plan* bzw. `Strg+L` im Abfrage-Tab, wie in SSMS): Plan der Anweisung unter dem Cursor bzw. der
@@ -173,7 +175,8 @@ dann nur das AtlasDB-Fenster nach vorn) und danach über „Apps“ deinstallier
 - **Export** (Knopf in der Tabellenansicht, Download-Symbol bei Ergebnissen, Rechtsklick → *Exportieren …*): Excel, CSV, JSON, SQL-INSERT.
   In der Tabellenansicht wahlweise alle Zeilen mit aktuellem Filter/Sortierung (wird gestreamt, auch große Tabellen, lässt sich
   abbrechen) oder nur die Seite; bei Abfragen das geladene Ergebnis oder die markierten Zeilen. Ist das Ergebnis abgeschnitten (oder sind
-  Binärwerte gekürzt), bietet der Dialog *alle Zeilen* an: Die Anweisung läuft dafür im Tab noch einmal und geht als Stream in die Datei
+  Binärwerte oder Texte gekürzt), bietet der Dialog *alle Zeilen* an: Die Anweisung läuft dafür im Tab noch einmal und geht als Stream
+  in die Datei
   (nur lesende Anweisungen, der Export lässt sich abbrechen und steht im Verlauf).
   Gekürzt wird nur in der Anzeige: Export aller Zeilen, Dump, Kopie, Teilmenge und das Abgleich-Skript enthalten Texte und Binärwerte
   immer vollständig.

@@ -11,7 +11,7 @@ export type ExportSource =
       kind: 'table';
       req: TableDataRequest;
       /** aktuell angezeigte Seite */
-      page: { columns: ResultColumn[]; rows: Cell[][] };
+      page: { columns: ResultColumn[]; rows: Cell[][]; textCut?: boolean };
       total: number | null;
       baseName: string;
       dialect: Dialect;
@@ -27,6 +27,8 @@ export type ExportSource =
       totalRows?: number;
       /** Binärwerte in der Anzeige gekürzt */
       binaryCut?: boolean;
+      /** Texte in der Anzeige gekürzt */
+      textCut?: boolean;
       /** vollständig: die Anweisung läuft im Tab noch einmal (nur lesende) */
       rerun?: { sessionId: string; statement: StatementInput; resultIndex: number };
       /** warum das nicht geht */
@@ -58,6 +60,7 @@ interface Saved {
 const STORE = 'dbv.export';
 const DEFAULTS: Saved = { format: 'xlsx', delimiter: ';', header: true, bom: true, rowsPerInsert: 100 };
 const fmt = new Intl.NumberFormat('de-CH');
+const TEXT_CUT = 'Texte über 1 MiB sind in der Anzeige gekürzt und werden so gespeichert.';
 
 @Component({
   selector: 'app-export-dialog',
@@ -101,8 +104,9 @@ export class ExportDialog {
       ];
     }
     const list: { id: Scope; label: string; hint: string }[] = [];
-    if (s.rerun && (s.truncated || s.binaryCut)) {
-      const label = !s.truncated ? 'ganzes Ergebnis mit vollständigen Binärwerten' : s.totalRows !== undefined ? `alle ${fmt.format(s.totalRows)} Zeilen` : 'alle Zeilen';
+    if (s.rerun && (s.truncated || s.binaryCut || s.textCut)) {
+      const whole = !s.textCut ? 'Binärwerten' : s.binaryCut ? 'Werten' : 'Texten';
+      const label = !s.truncated ? `ganzes Ergebnis mit vollständigen ${whole}` : s.totalRows !== undefined ? `alle ${fmt.format(s.totalRows)} Zeilen` : 'alle Zeilen';
       list.push({ id: 'rerun', label, hint: 'führt die Abfrage im Tab noch einmal aus' });
     }
     list.push({ id: 'all', label: s.truncated ? `geladene Zeilen (${fmt.format(s.rows.length)})` : `ganzes Ergebnis (${fmt.format(s.rows.length)} Zeilen)`, hint: '' });
@@ -114,10 +118,13 @@ export class ExportDialog {
   protected readonly warnings = computed(() => {
     const s = this.svc.source();
     const scope = this.scope();
-    if (!s || s.kind !== 'rows' || scope === 'rerun') return [];
+    // Tabellenansicht: „alle Zeilen“ liest neu aus der Datenbank, nur die Seite kommt aus der Anzeige
+    if (s?.kind === 'table') return scope === 'page' && s.page.textCut ? [TEXT_CUT] : [];
+    if (!s || scope === 'rerun') return [];
     const out: string[] = [];
     if (s.truncated && scope === 'all') out.push('Das Ergebnis wurde bei „max. Zeilen“ abgeschnitten – exportiert wird nur, was geladen ist.');
     if (s.binaryCut) out.push('Binärwerte über 1 KB sind in der Anzeige gekürzt und werden so gespeichert.');
+    if (s.textCut) out.push(TEXT_CUT);
     if (out.length && !s.rerun && s.rerunBlocker) out.push(s.rerunBlocker);
     return out;
   });
@@ -136,7 +143,7 @@ export class ExportDialog {
         this.busy.set(false);
         if (!s) return;
         // markierte Zeilen haben Vorrang; ein abgeschnittenes Ergebnis exportiert man meist vollständig
-        this.scope.set(s.kind === 'rows' && s.selected.length > 1 ? 'selected' : s.kind === 'rows' && s.rerun && (s.truncated || s.binaryCut) ? 'rerun' : 'all');
+        this.scope.set(s.kind === 'rows' && s.selected.length > 1 ? 'selected' : s.kind === 'rows' && s.rerun && (s.truncated || s.binaryCut || s.textCut) ? 'rerun' : 'all');
         this.sqlTable.set(s.sqlTable);
       });
     });

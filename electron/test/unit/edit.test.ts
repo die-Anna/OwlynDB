@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ColumnInfo, Dialect, ObjectRef, RowChange, TableInfo } from '../../../shared/api-types';
+import { cutText, TEXT_LIMIT } from '../../../shared/cut-text';
 import { EditState, sameCell, type EditRow } from '../../../shared/edit-state';
 import { buildWrites } from '../../edit';
 
@@ -226,6 +227,21 @@ test('buildWrites: nicht vergleichbare Spalten bleiben aus dem WHERE, vergleichb
   const ms = table([col('id', 'int', { nullable: false, primaryKey: true }), col('notiz', 'ntext'), col('kurz', 'nvarchar(10)')]);
   const m = buildWrites('mssql', ref('mssql', 't'), ms, [{ kind: 'update', key: { id: 1 }, values: { notiz: 'a', kurz: 'b' }, original: { notiz: 'x', kurz: 'y' } }]);
   assert.equal(m.ops[0].sql, 'UPDATE [shop].[dbo].[t] SET [notiz] = @p1, [kurz] = @p2 WHERE [id] = @p3 AND [kurz] = @p4');
+});
+
+// Review 25.12.2026, #287
+test('in der Anzeige gekürzte Texte werden nicht gespeichert, weder als alter noch als neuer Wert', () => {
+  const cut = cutText('x'.repeat(TEXT_LIMIT + 5));
+  const cases: [Dialect, string][] = [['mssql', 'ntext'], ['postgres', 'citext'], ['postgres', 'notiztext'], ['mysql', 'longtext']];
+  for (const [d, type] of cases) {
+    const t = table([col('id', 'int', { nullable: false, primaryKey: true }), col('notiz', type)]);
+    const update = (value: string, original: string) => () => buildWrites(d, ref(d, 't'), t, [{ kind: 'update', key: { id: 1 }, values: { notiz: value }, original: { notiz: original } }]);
+    assert.throws(update('neu', cut), /t\.notiz: der angezeigte Text ist gekürzt/, `${d} ${type}: alter Wert`);
+    assert.throws(update(cut, 'alt'), /gekürzt/, `${d} ${type}: neuer Wert`);
+    assert.throws(() => buildWrites(d, ref(d, 't'), t, [{ kind: 'insert', values: { id: 2, notiz: cut } }]), /gekürzt/, `${d} ${type}: einfügen`);
+    // langer, aber ganzer Text (selbst eingegeben) geht
+    assert.equal(update('y'.repeat(TEXT_LIMIT + 5), 'alt')().ops.length, 1);
+  }
 });
 
 test('buildWrites: leere neue Zeile, Sonderzeichen in Namen, Zahlen in der Vorschau, Fehler', () => {

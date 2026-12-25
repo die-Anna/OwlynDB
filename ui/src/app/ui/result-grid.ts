@@ -14,6 +14,7 @@ import {
   ValueFormatterParams,
 } from 'ag-grid-community';
 import type { Cell, ForeignKeyInfo, IncomingKey, ResultColumn, SortSpec } from '../../../../shared/api-types';
+import { isCutText } from '../../../../shared/cut-text';
 import { compareNumeric, formatJson, keepLineEndings } from '../../../../shared/grid-values';
 import { keys } from '../core/platform';
 import { ContextMenuService, MenuItem } from './context-menu';
@@ -303,6 +304,7 @@ export class ResultGrid {
           sortable,
           valueGetter: (p) => (p.data ? p.data[i] : null),
           valueFormatter: (p: ValueFormatterParams<Row, Cell | undefined>) => display(p.value),
+          tooltipValueGetter: (p) => (isCutText(p.value) ? `Text in der Anzeige gekürzt (über 1 MiB)${edit ? ' – nicht bearbeitbar' : ''}` : undefined),
           cellClass: (p) =>
             [
               c.numeric ? 'num' : '',

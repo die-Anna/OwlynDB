@@ -38,6 +38,7 @@ import {
   MetaDriver,
   exportCell,
   normalizeCell,
+  textCutFlag,
   ResultCollector,
   RowSink,
   Session,
@@ -708,9 +709,11 @@ export class PostgresDriver implements MetaDriver {
     // erweitertes Protokoll auch ohne Parameter: im einfachen ließe der Server mehrere Anweisungen in einem Text zu
     const r = await this.readOnly(database, (c) => c.query({ text: sql, values: params, rowMode: 'array', queryMode: 'extended' } as pg.QueryConfig));
     const bytea = byteaFlags(r.fields);
+    const rows = (r.rows as unknown[][]).map((row) => withBytea(row, bytea).map(normalizeCell));
     return {
       columns: columnsOf(r.fields),
-      rows: (r.rows as unknown[][]).map((row) => withBytea(row, bytea).map(normalizeCell)),
+      rows,
+      ...textCutFlag(rows),
       sql: buildTableQuery(dialect, req, columns, false, true).sql,
       durationMs: Math.round(performance.now() - t0),
     };

@@ -1,4 +1,5 @@
 import type { Cell, ColumnInfo, Dialect, ObjectRef, RowChange, TableInfo } from '../shared/api-types';
+import { isCutText } from '../shared/cut-text';
 import { baseType, keyColumns, literal, quoteIdent } from '../shared/sql-util';
 import type { WriteOp } from './drivers/common';
 import type { ExportCell } from './export';
@@ -84,6 +85,16 @@ export function buildWrites(dialect: Dialect, ref: ObjectRef, info: TableInfo, c
     for (const n of names) if (!cols.has(n)) throw new Error(`Spalte ${n} gibt es in ${ref.name} nicht (mehr). Bitte neu laden.`);
   };
 
+  /**
+   * gekürzte Anzeigewerte ablehnen, alte wie neue und bei jedem Spaltentyp: ohne Vergleich im WHERE (ntext, citext, Domänen)
+   * stünde danach nur der Anfang samt Hinweistext in der Zeile
+   */
+  const whole = (values: Record<string, Cell> = {}) => {
+    for (const [c, v] of Object.entries(values)) {
+      if (isCutText(v)) throw new Error(`${ref.name}.${c}: der angezeigte Text ist gekürzt (über 1 MiB) – so lässt er sich nicht speichern.`);
+    }
+  };
+
   /** in der Vorschau Zahlen in Zahlspalten ohne Anführungszeichen ("10" statt N'10') */
   const numericCol = (name?: string) => !!name && /int|serial|dec|numeric|float|double|real|money|bit/i.test(cols.get(name)?.dataType ?? '');
   const build = (parts: Part[], label: string) => {
@@ -125,6 +136,9 @@ export function buildWrites(dialect: Dialect, ref: ObjectRef, info: TableInfo, c
   const describe = (keyValues: Record<string, Cell>) => key!.map((k) => `${k} = ${keyValues[k]}`).join(', ');
   const order = { delete: 0, update: 1, insert: 2 } as const;
   for (const ch of [...changes].sort((a, b) => order[a.kind] - order[b.kind])) {
+    whole(ch.key);
+    whole(ch.original);
+    whole(ch.values);
     if (ch.kind !== 'insert') {
       if (!key) throw new Error(`${ref.name} hat keinen Primärschlüssel – Zeilen lassen sich nicht eindeutig ändern oder löschen.`);
       if (!ch.key || key.some((k) => !(k in ch.key!))) throw new Error('Schlüsselwerte fehlen – bitte neu laden.');

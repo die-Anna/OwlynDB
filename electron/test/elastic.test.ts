@@ -677,6 +677,9 @@ async function server(t: Target) {
         await s.streamResult({ sql: 'SELECT msg FROM lange_texte', offset: 0 }, 0, sink(0));
         assert.deepEqual(got.map((v) => v.length), [full.length, full.length]);
         assert.ok(got.every((v) => v === full));
+        // Review 25.12.2026, #287: Tabellenseite und Abfrage-Ergebnis sagen, dass sie gekürzt sind
+        assert.equal((await d.fetchTable(req('lange_texte', { limit: 10 }))).textCut, true);
+        assert.equal((await run('SELECT msg FROM lange_texte')).results[0].textCut, true);
       } finally {
         await admin.json('DELETE', 'lange_texte');
       }

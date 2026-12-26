@@ -1,14 +1,14 @@
 OwlynDB – Hinweise zu Drittanbieter-Software
 ============================================
 
-Erzeugt am 16.12.2026. Diese Datei ist generiert und wird nicht von Hand gepflegt:
+Erzeugt am 26.12.2026. Diese Datei ist generiert und wird nicht von Hand gepflegt:
 Neu erzeugen mit `npm run notices` (Skript dev/third-party-notices.mjs).
 
 OwlynDB selbst steht unter der MIT-Lizenz (Datei LICENSE): Copyright (c) 2026 die-Anna
 OwlynDB enthält und verwendet die unten genannte Software Dritter. Deren Lizenzen verlangen, dass die Urheberrechts- und Lizenzhinweise mitgeliefert werden; das geschieht mit dieser Datei.
 
 Inhalt
-  1. Hauptanwendung (Electron-Prozess): 175 Node-Pakete
+  1. Hauptanwendung (Electron-Prozess): 174 Node-Pakete
   2. Oberfläche (UI-Bundle): 11 Bibliotheken
   3. Monaco Editor (SQL-Editor) mit DOMPurify und Codicons
   4. Symbole: Lucide und Feather
@@ -19,10 +19,10 @@ Inhalt
 1. Hauptanwendung (Electron-Prozess): Node-Pakete
 =================================================
 
-Diese 175 Pakete (mit allen Unterabhängigkeiten, ohne Entwicklungswerkzeuge) werden mit der Anwendung ausgeliefert. Gleiche Versionen sind nur einmal aufgeführt. Quelle: package-lock.json und node_modules.
+Diese 174 Pakete (mit allen Unterabhängigkeiten, ohne Entwicklungswerkzeuge) werden mit der Anwendung ausgeliefert. Gleiche Versionen sind nur einmal aufgeführt. Quelle: package-lock.json und node_modules.
 
 Lizenzen im Überblick (bei Doppellizenzen zählt die gewählte):
-  MIT                           149
+  MIT                           148
   ISC                            13
   BSD-3-Clause                    6
   Apache-2.0                      4
@@ -151,8 +151,7 @@ Paketliste:
   minimatch                     5.1.9     ISC
   ms                            2.1.3     MIT
   mssql                         12.7.4    MIT
-  mysql2                        3.24.5    MIT
-  named-placeholders            1.1.6     MIT
+  mysql2                        3.27.0    MIT
   native-duplexpair             1.0.0     MIT
   node-forge                    1.4.4     (BSD-3-Clause OR GPL-2.0) -> gewählt: BSD-3-Clause
   node-int64                    0.4.0     MIT
@@ -190,7 +189,7 @@ Paketliste:
   semver                        7.8.6     ISC
   setimmediate                  1.0.5     MIT
   split2                        4.2.0     ISC
-  sql-escaper                   1.5.2     MIT
+  sql-escaper                   1.10.6    MIT
   ssh2                          1.17.0    MIT
   string_decoder                1.1.1     MIT
   string_decoder                1.3.0     MIT
@@ -4464,7 +4463,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-mysql2 3.24.5
+mysql2 3.27.0
 Lizenz:  MIT
 Autor:   Andrey Sidorov
 Quelle:  https://github.com/sidorares/node-mysql2
@@ -4490,36 +4489,6 @@ Copyright (c) 2016 Andrey Sidorov (sidorares@yandex.ru) and contributors
  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
-
---------------------------------------------------------------------------------
-named-placeholders 1.1.6
-Lizenz:  MIT
-Autor:   Andrey Sidorov
-Quelle:  https://github.com/mysqljs/named-placeholders
-Text:    Datei LICENSE
---------------------------------------------------------------------------------
-
-The MIT License (MIT)
-
-Copyright (c) 2014 Andrey Sidorov
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 
 --------------------------------------------------------------------------------
 native-duplexpair 1.0.0
@@ -5897,7 +5866,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR
 IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 --------------------------------------------------------------------------------
-sql-escaper 1.5.2
+sql-escaper 1.10.6
 Lizenz:  MIT
 Autor:   https://github.com/mysqljs
 Quelle:  https://github.com/mysqljs/sql-escaper

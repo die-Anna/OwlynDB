@@ -1,5 +1,6 @@
 /* MySQL- und MariaDB-Treiber gegen die Test-Container: Geometrie und JSON roh, Suche mit ? in der WHERE-Bedingung,
-   berechnete Spalten im Dump, Sequenzen (MariaDB) keine Tabellen, Parameter trotz NO_BACKSLASH_ESCAPES, Export bricht bei Schreibfehler ab.
+   berechnete Spalten im Dump, Sequenzen (MariaDB) keine Tabellen, Parameter trotz NO_BACKSLASH_ESCAPES, Anmeldung mit
+   caching_sha2_password ohne TLS (MySQL), Export bricht bei Schreibfehler ab.
    Vorher: npm run testdb:up. Aufruf: npm run test:mysql */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -178,6 +179,23 @@ async function main() {
         await run(id, undefined, [`SET GLOBAL sql_mode = '${String(before).replace(/'/g, "''")}'`]);
       }
     });
+
+    if (server === 'mysql') {
+      await step('Anmeldung mit caching_sha2_password ohne TLS: voller Weg über den RSA-Schlüssel des Servers', async () => {
+        // Ein frisch angelegtes Konto hat der Server noch nicht im Zwischenspeicher: Er verlangt die volle Anmeldung,
+        // und die braucht ohne TLS seinen RSA-Schlüssel (mysql2 holt ihn seit 3.26 nur mit allowPublicKeyRetrieval).
+        const user = `owl_rsa_${Date.now().toString(36)}`;
+        const password = `Pw-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+        await run(id, undefined, [`CREATE USER '${user}'@'%' IDENTIFIED WITH caching_sha2_password BY '${password}'`]);
+        try {
+          const fresh = (await store.save({ ...input(server, `${server} rsa`), user, password })).id;
+          const [[who]] = await run(fresh, undefined, ['SELECT CURRENT_USER()']);
+          assert.equal(String(who), `${user}@%`);
+        } finally {
+          await run(id, undefined, [`DROP USER '${user}'@'%'`]);
+        }
+      });
+    }
 
     await step('F089/F084: Export bricht bei Schreibfehler ab, Abfrage wird beendet; net_write_timeout hoch', async () => {
       await run(id, db, ['CREATE TABLE n (i int PRIMARY KEY)', 'INSERT INTO n SELECT seq FROM (SELECT 1 AS seq UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9 UNION ALL SELECT 10) s']);

@@ -186,6 +186,11 @@ function baseOptions(cfg: DriverConfig): mysql.ConnectionOptions {
           verifyIdentity: !!cfg.tls?.verifyServer && !!cfg.tls?.verifyHostname,
         } as mysql.SslOptions)
       : undefined,
+    // caching_sha2_password (Standard seit MySQL 8) braucht ohne TLS den RSA-Schlüssel des Servers, um das Passwort zu
+    // verschlüsseln. mysql2 holt ihn seit 3.26 nur noch mit dieser Angabe; ohne sie scheitert die Anmeldung, sobald der
+    // Server die volle Anmeldung verlangt (etwa die erste nach seinem Start) – auch durch einen Tunnel (SSH, TLS), den
+    // mysql2 nicht als verschlüsselt erkennt. Wie bisher holen.
+    allowPublicKeyRetrieval: true,
     dateStrings: true,
     supportBigNumbers: true,
     bigNumberStrings: true,
@@ -224,9 +229,11 @@ export class MysqlDriver implements MetaDriver {
 
   constructor(private cfg: DriverConfig) {
     this.pool = mysql.createPool({ ...baseOptions(cfg), connectionLimit: POOL_SIZE, waitForConnections: true });
-    // mysql2 setzt Parameter clientseitig mit Backslash-Maskierung ein; bei sql_mode NO_BACKSLASH_ESCAPES wäre das ein
-    // Ausbruch aus dem Literal. Jede neue Pool-Verbindung (Metadaten, Tabellenansicht, Schreiben) legt den Modus ab –
-    // die eigene Sitzung des Abfrage-Tabs bleibt, wie der Server sie liefert.
+    // Bei sql_mode NO_BACKSLASH_ESCAPES ist der Backslash ein gewöhnliches Zeichen. mysql2 maskierte eingesetzte
+    // Parameter bis 3.24 trotzdem mit Backslash – ein Ausbruch aus dem Literal (GHSA-f763-mv98-7rv9); seit 3.25 richtet
+    // es sich nach der Sitzung. Die eigenen Literale (literal oben, sql-util) verdoppeln den Backslash aber weiterhin.
+    // Deshalb legt jede neue Pool-Verbindung (Metadaten, Tabellenansicht, Schreiben) den Modus ab – die eigene Sitzung
+    // des Abfrage-Tabs bleibt, wie der Server sie liefert.
     this.pool.pool.on('connection', (c) => {
       c.query("SET SESSION sql_mode = REPLACE(REPLACE(@@sql_mode, 'NO_BACKSLASH_ESCAPES', ''), ',,', ',')", () => undefined);
     });

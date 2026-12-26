@@ -43,3 +43,15 @@ export function certError(e: unknown, dialect: Dialect, tunnel: boolean): unknow
   const m = certMessage(e, dialect, tunnel);
   return m ? new Error(m) : e;
 }
+
+/**
+ * TLS-Alarm, mit dem die Gegenseite das Client-Zertifikat beanstandet: 'required' = sie verlangt eins und hat keins
+ * bekommen, 'rejected' = sie nimmt das gesendete nicht an (fremde CA, abgelaufen …); undefined = etwas anderes.
+ * Den Namen des Alarms schreibt OpenSSL (Node) mit Leerzeichen („tlsv13 alert certificate required“), BoringSSL
+ * (Electron, also die App) mit Unterstrichen („TLSV1_ALERT_CERTIFICATE_REQUIRED“).
+ */
+export function clientCertAlert(text: string): 'required' | 'rejected' | undefined {
+  if (/certificate[ _]required/i.test(text)) return 'required';
+  if (/alert.*(certificate|unknown[ _]ca)/i.test(text)) return 'rejected';
+  return undefined;
+}

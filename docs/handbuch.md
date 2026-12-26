@@ -619,6 +619,14 @@ npm run test:ssh                                                  # sshd (dev/ss
 npm run test:export
 ```
 
+Die App läuft mit dem Node von Electron, nicht mit dem des Systems: TLS kommt dort aus BoringSSL statt aus OpenSSL, und
+Fehlertexte lauten anders. Nach `npm run build:electron` laufen dieselben Tests auch mit Electrons Node – hier `test:unit`
+und die Suite `ssh`:
+
+```bash
+ELECTRON_RUN_AS_NODE=1 npx electron dist-electron/electron/test/all.js ssh
+```
+
 `dev/cdp.mjs` steuert eine laufende App über das DevTools-Protokoll (Screenshots, Klicks, Ziehen, Mausrad, JS, Text in den
 Editor) – für Oberflächentests. Vorher einmal `npm run build` (die App lädt `dist-electron` und `ui/dist`):
 

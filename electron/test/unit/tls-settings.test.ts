@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConnectionOptions, Dialect } from '../../../shared/api-types';
-import { certError, certMessage } from '../../drivers/tls-errors';
+import { certError, certMessage, clientCertAlert } from '../../drivers/tls-errors';
 import { unverifiedTls, withVerifyDefaults } from '../../../shared/tls-settings';
 
 type Case = [Dialect, ConnectionOptions, boolean];
@@ -53,6 +53,31 @@ test('gescheiterte Zertifikatsprüfung: die Meldung nennt den passenden Ausweg',
   for (const other of ['connect ECONNREFUSED 192.0.2.7:3306', 'tlsv1 alert unknown ca', translated]) {
     const e = new Error(other);
     assert.equal(certError(e, 'mysql', false), e);
+  }
+});
+
+test('TLS-Alarm zum Client-Zertifikat: erkannt im Wortlaut von OpenSSL (Node) und von BoringSSL (Electron)', () => {
+  // Meldungen wie von Node 22.23 (OpenSSL 3.5) und Electron 44.13 (BoringSSL) an einem HAProxy mit „verify required“;
+  // der Fehlercode ist 1000 + Nummer des Alarms
+  const openssl = (name: string, nr: number) =>
+    `00410000:error:0A000${(1000 + nr).toString(16).toUpperCase()}:SSL routines:ssl3_read_bytes:${name}:c:\\ws\\deps\\openssl\\openssl\\ssl\\record\\rec_layer_s3.c:918:SSL alert number ${nr}\n`;
+  const boringssl = (name: string, nr: number) =>
+    `8870912:error:10000${(1000 + nr).toString(16)}:SSL routines:OPENSSL_internal:${name}:..\\..\\third_party\\boringssl\\src\\ssl\\tls_record.cc:491:SSL alert number ${nr}\n`;
+  // TLS 1.3, kein Client-Zertifikat gesendet
+  assert.equal(clientCertAlert(openssl('tlsv13 alert certificate required', 116)), 'required');
+  assert.equal(clientCertAlert(boringssl('TLSV1_ALERT_CERTIFICATE_REQUIRED', 116)), 'required');
+  // Client-Zertifikat einer fremden CA
+  assert.equal(clientCertAlert(openssl('tlsv1 alert unknown ca', 48)), 'rejected');
+  assert.equal(clientCertAlert(boringssl('TLSV1_ALERT_UNKNOWN_CA', 48)), 'rejected');
+  // die übrigen Alarme zum Zertifikat (42–46) tragen es im Namen, hier „abgelaufen“
+  assert.equal(clientCertAlert(openssl('ssl/tls alert certificate expired', 45)), 'rejected');
+  assert.equal(clientCertAlert(boringssl('SSLV3_ALERT_CERTIFICATE_EXPIRED', 45)), 'rejected');
+  // TLS 1.2 ohne Client-Zertifikat: „handshake failure“ kann auch anderes heißen und bleibt unübersetzt
+  assert.equal(clientCertAlert(openssl('ssl/tls alert handshake failure', 40)), undefined);
+  assert.equal(clientCertAlert(boringssl('SSLV3_ALERT_HANDSHAKE_FAILURE', 40)), undefined);
+  // kein Alarm der Gegenseite: Verbindungsfehler, gescheiterte Prüfung des Serverzertifikats
+  for (const other of ['connect ECONNREFUSED 192.0.2.7:443', 'self-signed certificate in certificate chain', 'certificate has expired']) {
+    assert.equal(clientCertAlert(other), undefined);
   }
 });
 

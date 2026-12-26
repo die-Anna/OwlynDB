@@ -3,7 +3,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { Client, utils, type ConnectConfig } from 'ssh2';
 import type { DriverConfig, SshSettings } from './common';
-import { certMessage } from './tls-errors';
+import { certMessage, clientCertAlert } from './tls-errors';
 import { tunnelOptions } from './tunnel';
 
 /** Hostschlüssel prüfen: true = bekannt oder bestätigt, false = abgelehnt; Fehler = Abbruch mit dieser Meldung */
@@ -297,8 +297,9 @@ export class SshForward {
 
 function tlsError(e: Error & { code?: string }, where: string): Error {
   const m = e.message;
-  if (/certificate required/i.test(m)) return new Error(`Der TLS-Proxy ${where} verlangt ein Client-Zertifikat – keins angegeben oder nicht angenommen.`);
-  if (/alert.*(certificate|unknown ca)/i.test(m)) return new Error(`Der TLS-Proxy ${where} hat das Client-Zertifikat abgelehnt.`);
+  const alert = clientCertAlert(m);
+  if (alert === 'required') return new Error(`Der TLS-Proxy ${where} verlangt ein Client-Zertifikat – keins angegeben oder nicht angenommen.`);
+  if (alert === 'rejected') return new Error(`Der TLS-Proxy ${where} hat das Client-Zertifikat abgelehnt.`);
   if (e.code === 'ECONNREFUSED') return new Error(`TLS-Proxy ${where} nicht erreichbar (Verbindung abgelehnt).`);
   if (e.code === 'ETIMEDOUT' || e.code === 'ENOTFOUND') return new Error(`TLS-Proxy ${where} nicht erreichbar (${e.code}).`);
   const cert = certMessage(e, 'mysql', true);

@@ -247,6 +247,10 @@ async function main() {
     const c = await store.save(input('mysql', { ...viaProxy, certFile: undefined }));
     await withManager((m) => rejects(m.connect(c.id), /verlangt ein Client-Zertifikat/));
   });
+  await step('Client-Zertifikat einer fremden CA: HAProxy lehnt ab', async () => {
+    const c = await store.save(input('mysql', { ...viaProxy, certFile: cert('other-client.crt'), keyFile: cert('other-client.key') }));
+    await withManager((m) => rejects(m.connect(c.id), /hat das Client-Zertifikat abgelehnt/));
+  });
   await step('Ziel aus Sicht des SSH-Servers falsch: Meldung nennt das Ziel', async () => {
     const c = await store.save(input('mysql', viaProxy, { host: 'gibtsnicht' }));
     await withManager((m) => rejects(m.connect(c.id), /erreicht das Ziel gibtsnicht:3306 nicht/));

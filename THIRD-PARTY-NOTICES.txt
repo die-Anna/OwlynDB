@@ -1,7 +1,7 @@
 OwlynDB – Hinweise zu Drittanbieter-Software
 ============================================
 
-Erzeugt am 26.12.2026. Diese Datei ist generiert und wird nicht von Hand gepflegt:
+Erzeugt am 31.12.2026. Diese Datei ist generiert und wird nicht von Hand gepflegt:
 Neu erzeugen mit `npm run notices` (Skript dev/third-party-notices.mjs).
 
 OwlynDB selbst steht unter der MIT-Lizenz (Datei LICENSE): Copyright (c) 2026 die-Anna
@@ -153,7 +153,7 @@ Paketliste:
   mssql                         12.7.4    MIT
   mysql2                        3.27.0    MIT
   native-duplexpair             1.0.0     MIT
-  node-forge                    1.4.4     (BSD-3-Clause OR GPL-2.0) -> gewählt: BSD-3-Clause
+  node-forge                    1.7.0     (BSD-3-Clause OR GPL-2.0) -> gewählt: BSD-3-Clause
   node-int64                    0.4.0     MIT
   normalize-path                3.0.0     MIT
   once                          1.4.0     ISC
@@ -4521,7 +4521,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-node-forge 1.4.4
+node-forge 1.7.0
 Lizenz:  (BSD-3-Clause OR GPL-2.0) -> gewählt: BSD-3-Clause
 Autor:   Digital Bazaar, Inc.
 Quelle:  https://github.com/digitalbazaar/forge

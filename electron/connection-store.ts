@@ -315,7 +315,10 @@ function pkcs12ToPem(bytes: Buffer, password: string, file: string): { cert: str
     p12 = forge.pkcs12.pkcs12FromAsn1(forge.asn1.fromDer(forge.util.createBuffer(bytes.toString('binary'))), false, password);
   } catch (e) {
     const msg = (e as Error).message;
-    const wrongPassword = /mac|password|decrypt|integrity/i.test(msg);
+    // Ein falsches Passwort meldet node-forge mit genau diesen drei Texten (MAC, Zertifikats-, Schlüsselbeutel). Andere Meldungen
+    // nennen „MAC“ oder „password“ auch und meinen die Datei – etwa die Grenze für die Rechenrunden der Schlüsselableitung
+    // (pbe.maxIterations, seit node-forge 1.4.5), an der eine präparierte Datei scheitert, statt die App anzuhalten.
+    const wrongPassword = /MAC could not be verified|wrong password|Failed to decrypt/i.test(msg);
     if (wrongPassword && !password) throw new Error('Die PKCS#12-Datei ist mit einem Passwort geschützt; bitte P12-Passwort angeben.');
     if (wrongPassword) throw new Error('Das Passwort der PKCS#12-Datei ist falsch.');
     throw new Error(`PKCS#12-Datei nicht lesbar: ${file} (${msg})`);

@@ -1,11 +1,13 @@
 /* Reine Logik ohne Datenbank (npm run test:unit): Verbindungsspeicher – Passwörter behalten/löschen/ersetzen, Import mit
    fester ID, beschädigte oder leere Dateien, nicht entschlüsselbare Passwörter, Zertifikats- und SSH-Meldungen,
-   gleichzeitiges Speichern, Duplizieren */
+   PKCS#12-Dateien öffnen, gleichzeitiges Speichern, Duplizieren */
 import assert from 'node:assert/strict';
+import { createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { promises as fs, mkdtempSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import forge from 'node-forge';
 import type { ConnectionInput } from '../../../shared/api-types';
 import { ConnectionStore, type SecretBox } from '../../connection-store';
 
@@ -198,6 +200,52 @@ test('Zertifikate und SSH: Meldungen nennen, was in welcher Datei fehlt', async 
   await assert.rejects(ssh({ sshKeyFile: p('k.ppk') }), /PuTTY-Schlüssel \(\.ppk\) Version 3/);
   const ok = (await ssh({ sshKeyFile: p('k.pem'), sshPort: 2222, tunnel: true })).ssh;
   assert.deepEqual([ok?.host, ok?.port, ok?.username, ok?.defaultKey, ok?.tls], ['jump', 2222, 'me', false, true]);
+});
+
+test('PKCS#12: Passwort richtig, falsch, leer – und eine Datei, die node-forge wegen ihrer Angaben abweist, hat kein falsches Passwort', async () => {
+  const d = await dir();
+  const s = new ConnectionStore(path.join(d, 'connections.json'), box);
+  // Wegwerf-Schlüssel mit selbst signiertem Zertifikat, verpackt wie von OpenSSL 3 (AES-256, PBKDF2, MAC)
+  const pem = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+  const key = forge.pki.privateKeyFromPem(pem);
+  const cert = forge.pki.createCertificate();
+  cert.publicKey = forge.pki.setRsaPublicKey(key.n, key.e);
+  cert.serialNumber = '01';
+  cert.validity.notBefore = new Date(Date.now() - 60_000);
+  cert.validity.notAfter = new Date(Date.now() + 86_400_000);
+  cert.setSubject([{ name: 'commonName', value: 'certuser' }]);
+  cert.setIssuer([{ name: 'commonName', value: 'certuser' }]);
+  cert.sign(key, forge.md.sha256.create());
+  const pfx = forge.pkcs12.toPkcs12Asn1(key, [cert], 'geheim', { algorithm: 'aes256' });
+  const write = async (name: string) => {
+    await fs.writeFile(path.join(d, name), Buffer.from(forge.asn1.toDer(pfx).getBytes(), 'binary'));
+    return path.join(d, name);
+  };
+  const open = (file: string, keyPassphrase?: string) => s.driverConfig(conn({ keyPassphrase, options: { ssl: true, certFile: file } }));
+  const der = (k: string) => createPrivateKey(k).export({ type: 'pkcs8', format: 'der' });
+
+  const good = await write('client.p12');
+  const tls = (await open(good, 'geheim')).tls;
+  assert.ok(new X509Certificate(tls?.cert ?? '').checkPrivateKey(createPrivateKey(tls?.key ?? '')), 'Zertifikat und Schlüssel passen zueinander');
+  assert.deepEqual(der(tls?.key ?? ''), der(pem), 'derselbe Schlüssel wie verpackt');
+  await assert.rejects(open(good, 'falsch'), /Das Passwort der PKCS#12-Datei ist falsch/);
+  await assert.rejects(open(good), /mit einem Passwort geschützt; bitte P12-Passwort angeben/);
+
+  // PFX = SEQUENCE { version, authSafe, macData { mac { digestAlgorithm { algorithm }, digest }, macSalt, iterations } }
+  const seq = (a: forge.asn1.Asn1) => a.value as forge.asn1.Asn1[];
+  const macData = seq(seq(pfx)[2]);
+  const iterations = macData[2].value;
+  // Mehr Rechenrunden, als node-forge annimmt (pbe.maxIterations = 1 000 000): abgewiesen, ehe gerechnet wird, mit jedem
+  // Passwort. Die Meldung nennt „MAC“ und galt deshalb als falsches Passwort.
+  macData[2].value = forge.asn1.integerToDer(1_000_001).getBytes();
+  const tooMany = await write('zu-viele-runden.p12');
+  for (const pw of ['geheim', 'falsch', undefined]) {
+    await assert.rejects(open(tooMany, pw), /PKCS#12-Datei nicht lesbar: .*zu-viele-runden\.p12 \(PKCS#12 MAC iteration count is greater than the maximum/);
+  }
+  // ebenso ein MAC-Verfahren, das node-forge nicht kennt (2.999 ist der Bogen für Beispiele)
+  macData[2].value = iterations;
+  seq(seq(macData[0])[0])[0].value = forge.asn1.oidToDer('2.999.1').getBytes();
+  await assert.rejects(open(await write('mac-unbekannt.p12'), 'geheim'), /PKCS#12-Datei nicht lesbar: .*mac-unbekannt\.p12 \(PKCS#12 uses unsupported MAC algorithm: 2\.999\.1\)/);
 });
 
 test('Netzwerk- und Gerätepfade werden nicht gelesen – Windows meldete sich sonst am fremden Server an (F039)', async () => {
